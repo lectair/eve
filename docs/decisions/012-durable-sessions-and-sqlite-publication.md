@@ -30,6 +30,6 @@ Storage version 1 is initialized explicitly. An incompatible version is rejected
 
 ## Consequences
 
-Decision 011 still describes in-memory confirmed-state identity. 5B adds durable coordination around that engine. Public `eve patch`, `eve export`, and `eve undo`, plus `extend`/`remove`, remain milestone 5C. CLI-facing parts of B01–B05 stay incomplete until those commands exist.
+Decision 011 still describes in-memory confirmed-state identity. 5B adds durable coordination around that engine. Decision 013 records the later audit corrections for live node tables, export protection, and failed-publication diagnostics. Public `eve patch`, `eve export`, and `eve undo`, plus `extend`/`remove`, remain milestone 5C. CLI-facing parts of B01–B05 stay incomplete until those commands exist.
 
 `core/load.py` still scans later module items at every structural checkpoint. With a fixed two-function program and only replacements, the measured suffix visits remain 1,225 / 4,950 / 19,900 for 50 / 100 / 200 edits. Session persistence avoids repeating that historical load on ordinary reopen, publish, replay, and undo. Total source-load cost is not unconditionally linear.

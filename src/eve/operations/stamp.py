@@ -4,12 +4,21 @@ from eve.ast import nodes as ast
 from eve.core.graph import GraphNode, SemanticGraph
 from eve.operations.walk import iter_nodes
 
+# Stable semantic identities live in graph.symbols. Revision-bound AST
+# selectors live in graph.nodes only while they belong to the current stamp.
+_STABLE_KINDS = {"function", "record", "field", "hole"}
+
 
 def stamp_graph(graph: SemanticGraph) -> None:
     graph.nodes = {
-        key: node
-        for key, node in graph.nodes.items()
-        if node.kind == "function" or node.kind == "record" or node.kind == "field"
+        symbol.symbol_id: GraphNode(
+            node_id=symbol.symbol_id,
+            kind=symbol.kind,
+            owner=symbol.owner,
+            span=symbol.span,
+        )
+        for symbol in graph.symbols.values()
+        if symbol.kind in _STABLE_KINDS
     }
     for record in graph.records.values():
         _stamp_record(graph, record)

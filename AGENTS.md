@@ -65,6 +65,7 @@ eve run examples/streak.eve
 - Isolated source edits and isolated API edits share the same implicit transaction boundary. A failed publication must not let `run` execute the previous revision as a substitute.
 - Portable `.eve` execution must not initialize SQLite. Session mutations require `session`, `base`, and `op`. Read the receipt and head from one snapshot, prepare the candidate outside the write lock, then publish with `BEGIN IMMEDIATE`. Replay a confirmed `op`; never rebase a stale intention.
 - Persist confirmed graphs as explicit JSON. Do not use pickle, `eval`, or `exec` for stored program data. Undo publishes a new revision and never reuses revision numbers or old selectors.
+- `graph.nodes` holds only live stable identities and the current revision's AST selectors. Export must not overwrite the original source, its aliases, or the session database and sidecars. A failed publication keeps its diagnostics across restore, and executable export rejects that state.
 
 ## Resume after context loss
 

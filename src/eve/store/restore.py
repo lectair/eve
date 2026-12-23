@@ -15,12 +15,9 @@ def snapshot_loaded_program(program: ResolvedProgram) -> tuple[SemanticGraph, li
     if program.graph is None:
         raise ValueError("program has no semantic graph")
     graph = program.graph.copy()
-    parse_diagnostics = [
-        diagnostic
-        for diagnostic in program.diagnostics
-        if diagnostic.owner is None and diagnostic.code in {"E01", "E02"}
-    ]
-    return graph, parse_diagnostics, program.failed_publication
+    if program.failed_publication:
+        return graph, list(program.diagnostics), True
+    return graph, _regenerable_diagnostics(program.diagnostics), False
 
 
 def adopt_session_graph(graph: SemanticGraph) -> SemanticGraph:
@@ -42,19 +39,58 @@ def restore_program(
 ) -> ResolvedProgram:
     graph = loads_graph(graph_json)
     persisted = loads_diagnostics(diagnostics_json)
-    parse_diagnostics = [item for item in persisted if item.code in {"E01", "E02"} and item.owner is None]
+    parse_diagnostics = _regenerable_diagnostics(persisted)
     module = Module(filename=filename, source=source, items=[], diagnostics=[])
     program = analyze_graph(graph, module, parse_diagnostics)
     program.failed_publication = failed_publication
+    if failed_publication:
+        program.diagnostics = _merge_diagnostics(program.diagnostics, persisted)
+        program.resolve_diagnostics = list(program.diagnostics)
     return program
 
 
 def persist_program(program: ResolvedProgram) -> tuple[str, str]:
     if program.graph is None:
         raise ValueError("program has no semantic graph")
-    parse_diagnostics = [
+    if program.failed_publication:
+        diagnostics = list(program.diagnostics)
+    else:
+        diagnostics = _regenerable_diagnostics(program.diagnostics)
+    return dumps_graph(program.graph), dumps_diagnostics(diagnostics)
+
+
+def persist_program_graph(graph: SemanticGraph, diagnostics: list[Diagnostic]) -> tuple[str, str]:
+    return dumps_graph(graph), dumps_diagnostics(diagnostics)
+
+
+def _regenerable_diagnostics(diagnostics: list[Diagnostic]) -> list[Diagnostic]:
+    return [
         diagnostic
-        for diagnostic in program.diagnostics
+        for diagnostic in diagnostics
         if diagnostic.owner is None and diagnostic.code in {"E01", "E02"}
     ]
-    return dumps_graph(program.graph), dumps_diagnostics(parse_diagnostics)
+
+
+def _merge_diagnostics(current: list[Diagnostic], persisted: list[Diagnostic]) -> list[Diagnostic]:
+    merged = list(current)
+    seen = {_diagnostic_key(item) for item in merged}
+    for diagnostic in persisted:
+        key = _diagnostic_key(diagnostic)
+        if key in seen:
+            continue
+        merged.append(diagnostic)
+        seen.add(key)
+    return merged
+
+
+def _diagnostic_key(diagnostic: Diagnostic) -> tuple:
+    span = None
+    if diagnostic.span is not None:
+        span = (
+            diagnostic.span.filename,
+            diagnostic.span.start_offset,
+            diagnostic.span.end_offset,
+            diagnostic.span.start_line,
+            diagnostic.span.start_column,
+        )
+    return (diagnostic.code, diagnostic.message, diagnostic.owner, diagnostic.target, span)

@@ -39,6 +39,9 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 - Undo publishes a new revision with the previous program content. Old bases and selectors stay invalid.
 - File-backed sessions keep the original file unchanged, detect `SOURCE_CHANGED`, and isolate worktrees by physical root plus normalized relative path.
 - Portable `.eve` files still execute without SQLite.
+- Live graph node tables no longer accumulate obsolete revision-bound function selectors across replacements.
+- Session export protects the original source, its filesystem aliases, and the SQLite database plus WAL/SHM/journal sidecars, and publishes through a temporary file.
+- Failed publication diagnostics survive session persistence, restart, and export rejection.
 
 ## Partial
 
@@ -92,7 +95,7 @@ Implicit element syntax is **not** implemented. See the non-normative note `docs
 
 ```text
 python -m pytest tests -q
-213 passed
+227 passed, 1 skipped
 ```
 
 ```text
@@ -158,6 +161,7 @@ eve run examples/streak.eve
 - `docs/decisions/010-publication-invariants.md`
 - `docs/decisions/011-confirmed-state-and-shared-publication.md`
 - `docs/decisions/012-durable-sessions-and-sqlite-publication.md`
+- `docs/decisions/013-audit-5b-node-export-and-failed-publication.md`
 
 Do not reopen 007 without a new failing reload, identifier, or budget case. Do not treat `docs/research/implicit-elements.md` as specification.
 

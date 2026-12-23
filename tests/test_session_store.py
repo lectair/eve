@@ -138,7 +138,7 @@ def test_discarded_session_returns_session_gone_and_cannot_reuse_identity():
     with TemporaryDirectory() as tmp:
         store = SessionStore(Path(tmp) / "session.sqlite")
         info = store.create_from_source(BASE, session_id="keep-me")
-        discarded = store.discard_session(info.session_id)
+        discarded = store.discard_session(info.session_id, base=1, op="d1")
         assert discarded.ok
         gone = store.publish_patch(info.session_id, 1, "p1", "replace calculate.return = a * b\n")
         assert gone.diagnostic_codes() == ["SESSION_GONE"]

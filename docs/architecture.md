@@ -41,7 +41,7 @@ If the full file does not parse, the parser splits top-level items and keeps lat
 
 Holes live in a separate namespace from values. A hole keeps its identity until it is resolved. Replacing a return expression does not change the owning function identity. Renaming a record field keeps the field identity.
 
-The graph stores symbols, function entities, record and field identities, holes, dependency edges, reverse lookups, lineage identity, confirmed-state identity, and revision-bound node identifiers. Each successful isolated edit or successful batch increments the revision counter and allocates a new confirmed `state_id`. Copies of the same confirmed state keep that identity. A failed edit leaves the previous in-memory revision unchanged.
+The graph stores symbols, function entities, record and field identities, holes, dependency edges, reverse lookups, lineage identity, confirmed-state identity, and revision-bound node identifiers. `graph.nodes` is rebuilt on each stamp from live stable identities and the current AST. Each successful isolated edit or successful batch increments the revision counter and allocates a new confirmed `state_id`. Copies of the same confirmed state keep that identity. A failed edit leaves the previous in-memory revision unchanged.
 
 `resolve` with a block splices those statements in place of the hole, including a hole nested in `if`, `while`, or `for`. `resolve name = expr` is rejected for a block hole.
 
@@ -119,11 +119,17 @@ SQLite schema version 1 stores:
 
 The stored graph is the confirmed Core snapshot. It keeps surviving function, record, field, and hole identities. It is not reconstructed from canonical source, and it is not a pickle. Reopening restores that JSON and reanalyzes. It does not replay the edit history.
 
+`stamp_graph` rebuilds `graph.nodes` from surviving stable symbol identities and the current revision's AST nodes. Obsolete revision-bound selectors are not retained. Historical snapshots stay intact; restore reanalyzes and drops leftover obsolete entries from the live table without rewriting stored JSON.
+
 In-memory `state_id` still identifies one confirmed semantic state. SQLite coordinates which confirmed state is the durable head, which receipts exist, and whether a process may publish. A prepared executable remains an isolated snapshot of one restored revision.
 
-Publication follows specification §14.2. Metadata is validated first. Receipt and head are read together. The read transaction closes before candidate preparation. `BEGIN IMMEDIATE` rechecks the receipt before treating a base as stale, then inserts the revision, updates the head only if it still matches the base, and stores the receipt in the same commit. `BUSY` is recoverable. `STALE_BASE`, `OP_MISMATCH`, `SOURCE_CHANGED`, and `SESSION_GONE` are not silent retries.
+Publication follows specification §14.2. Metadata is validated first. Receipt and head are read together. The read transaction closes before candidate preparation. Graph serialization happens before `BEGIN IMMEDIATE`. The write transaction rechecks the receipt before treating a base as stale, then inserts the revision, updates the head only if it still matches the base, and stores the receipt in the same commit. `BUSY` is recoverable. `STALE_BASE`, `OP_MISMATCH`, `SOURCE_CHANGED`, and `SESSION_GONE` are not silent retries.
 
 Undo writes a new revision with the previous program content, preserved surviving identities, and a fresh `state_id`. File sessions compare the original content hash before publishing. Two sessions, including two worktrees with the same relative path, keep independent heads and private candidates.
+
+Export refuses the original source, filesystem aliases of that source, the active database, and SQLite WAL/SHM/journal sidecars. A successful export writes a temporary file in the destination directory and replaces the destination only after that write succeeds. Discard requires `session`, `base`, and `op`. A confirmed receipt cannot be replayed after the session is discarded.
+
+A failed publication persists the rejected-operation diagnostics with the rolled-back graph. Restore regenerates diagnostics that belong to that graph and merges the stored failure diagnostics. Executable export rejects `failed_publication` even if the diagnostic list is empty.
 
 ## Diagnostics
 

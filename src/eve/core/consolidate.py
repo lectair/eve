@@ -26,6 +26,8 @@ class ConsolidateError(Exception):
 
 
 def consolidate(program: ResolvedProgram) -> str:
+    if program.failed_publication:
+        raise ConsolidateError("cannot export a failed publication")
     if program.pending_references:
         raise ConsolidateError("cannot consolidate pending references")
     if program.diagnostics:

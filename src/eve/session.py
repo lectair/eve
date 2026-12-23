@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -237,11 +239,12 @@ class SessionStore:
     def export_to(self, session_id: str, destination: str | Path, revision: int | None = None) -> Path:
         info = self.open_session(session_id)
         dest = Path(destination)
-        if info.source_path is not None and dest.resolve() == Path(info.source_path).resolve():
-            raise StoreError("E16", "export must not overwrite the original source file")
+        protected = protected_export_destinations(self.path, info.source_path)
+        conflict = protected_destination(dest, protected)
+        if conflict is not None:
+            raise StoreError("E16", f"export must not overwrite protected path {conflict}")
         text = self.export_source(session_id, revision=revision)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
+        write_export_atomically(dest, text)
         return dest
 
     def source_changed(self, session_id: str) -> bool:
@@ -250,9 +253,16 @@ class SessionStore:
             return False
         return current_source_version(info.source_path) != info.source_version
 
-    def discard_session(self, session_id: str | None) -> MutationResult:
-        if not session_id:
-            return _tool_error("session identity is required")
+    def discard_session(
+        self,
+        session_id: str | None,
+        base: int | None = None,
+        op: str | None = None,
+    ) -> MutationResult:
+        invalid = _validate_mutation(session_id, base, op, {"method": "discard"})
+        if invalid is not None:
+            return invalid
+        assert session_id is not None and base is not None
         conn = connect(self.path)
         try:
             require_compatible(conn)
@@ -264,6 +274,9 @@ class SessionStore:
                 if row is None or int(row["discarded"]) or _is_discarded(conn, session_id):
                     conn.execute("ROLLBACK")
                     return _conflict("SESSION_GONE", f"session {session_id} is not available")
+                if int(row["head_revision"]) != base:
+                    conn.execute("ROLLBACK")
+                    return _stale(int(row["head_revision"]), base, str(row["head_state_id"]))
                 conn.execute("UPDATE sessions SET discarded = 1 WHERE session_id = ?", (session_id,))
                 conn.execute(
                     "INSERT OR IGNORE INTO discarded_sessions(session_id) VALUES (?)",
@@ -513,6 +526,13 @@ class SessionStore:
         change: dict[str, Any],
         expected_source: str | None,
     ) -> MutationResult:
+        if prepared.graph is None:
+            return MutationResult(
+                ok=False,
+                diagnostics=[_diag("E16", "prepared revision has no semantic graph")],
+            )
+        graph_json, diagnostics_json = persist_program(prepared)
+        new_revision = int(prepared.revision or 0)
         last_busy: MutationResult | None = None
         for attempt in range(WRITE_ATTEMPTS):
             conn = connect(self.path)
@@ -549,14 +569,6 @@ class SessionStore:
                                 "original source changed; reload or reconcile before publishing",
                                 revision=snapshot.head_revision,
                             )
-                    if prepared.graph is None:
-                        conn.execute("ROLLBACK")
-                        return MutationResult(
-                            ok=False,
-                            revision=snapshot.head_revision,
-                            head=snapshot.head_revision,
-                            diagnostics=[_diag("E16", "prepared revision has no semantic graph")],
-                        )
                     if prepared.graph.lineage_id != session["lineage_id"]:
                         conn.execute("ROLLBACK")
                         return MutationResult(
@@ -565,8 +577,6 @@ class SessionStore:
                             head=snapshot.head_revision,
                             diagnostics=[_diag("E16", "candidate belongs to a different program lineage")],
                         )
-                    graph_json, diagnostics_json = persist_program(prepared)
-                    new_revision = int(prepared.revision or 0)
                     if new_revision != base + 1:
                         conn.execute("ROLLBACK")
                         return MutationResult(
@@ -728,6 +738,62 @@ def persist_program_graph(graph, parse_diagnostics: list[Diagnostic]) -> tuple[s
     from eve.store.codec import dumps_diagnostics, dumps_graph
 
     return dumps_graph(graph), dumps_diagnostics(parse_diagnostics)
+
+
+def protected_export_destinations(store_path: str | Path, source_path: str | None) -> list[Path]:
+    database = Path(store_path)
+    protected = [
+        database,
+        Path(str(database) + "-wal"),
+        Path(str(database) + "-shm"),
+        Path(str(database) + "-journal"),
+    ]
+    if source_path:
+        protected.append(Path(source_path))
+    return protected
+
+
+def protected_destination(destination: Path, protected: list[Path]) -> str | None:
+    for candidate in protected:
+        if paths_alias(destination, candidate):
+            return str(candidate)
+    return None
+
+
+def paths_alias(left: Path, right: Path) -> bool:
+    try:
+        if left.exists() and right.exists() and left.samefile(right):
+            return True
+    except OSError:
+        pass
+    try:
+        left_resolved = left.resolve()
+    except OSError:
+        left_resolved = left.absolute()
+    try:
+        right_resolved = right.resolve()
+    except OSError:
+        right_resolved = right.absolute()
+    if left_resolved == right_resolved:
+        return True
+    return os.path.normcase(str(left_resolved)) == os.path.normcase(str(right_resolved))
+
+
+def write_export_atomically(destination: Path, text: str) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".eve-export-", suffix=".tmp", dir=destination.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def identify_file(path: str | Path, root: str | Path | None = None) -> dict[str, str]:
