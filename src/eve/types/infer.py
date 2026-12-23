@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from eve.ast import nodes as ast
 from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic, Span
+from eve.runtime.builtins import AGGREGATES, BUILTINS
 from eve.types.model import BOOL, INT, STR, Ty, from_annotation, list_of, record_of, var
 
 
@@ -75,7 +76,36 @@ class InferState:
         return a
 
 
-def infer_program(program: ResolvedProgram) -> ResolvedProgram:
+def infer_program(
+    program: ResolvedProgram,
+    only: set[str] | None = None,
+    attach: bool = True,
+) -> ResolvedProgram:
+    state, signatures = _infer(program, only)
+    if not attach:
+        program = ResolvedProgram(
+            module=program.module,
+            functions=program.functions,
+            records=program.records,
+            diagnostics=list(state.diagnostics),
+            resolve_diagnostics=list(program.resolve_diagnostics),
+            revision=program.revision,
+            graph=program.graph,
+            pending_references=program.pending_references,
+            signatures=signatures,
+        )
+        return program
+    program.diagnostics = _dedupe(list(program.resolve_diagnostics or program.diagnostics) + state.diagnostics)
+    program.signatures = signatures
+    return program
+
+
+def infer_closure(program: ResolvedProgram, names: set[str]) -> list[Diagnostic]:
+    state, _signatures = _infer(program, names)
+    return list(state.diagnostics)
+
+
+def _infer(program: ResolvedProgram, only: set[str] | None) -> tuple[InferState, dict[str, Signature]]:
     state = InferState()
     known_records = set(program.records)
     for record in program.records.values():
@@ -85,7 +115,12 @@ def infer_program(program: ResolvedProgram) -> ResolvedProgram:
             fields[item.name] = from_annotation(item.type_expr.name, item.type_expr.list_depth)
         state.records[record.name] = fields
 
-    for function in program.functions.values():
+    selected = [
+        function
+        for function in program.functions.values()
+        if only is None or function.name in only
+    ]
+    for function in selected:
         params: list[Ty] = []
         names: list[str] = []
         for param in function.decl.params:
@@ -93,16 +128,24 @@ def infer_program(program: ResolvedProgram) -> ResolvedProgram:
             if param.type_expr is None:
                 params.append(state.fresh())
             else:
+                before = len(state.diagnostics)
                 _require_type_name(state, param.type_expr.name, known_records, param.span)
+                for index in range(before, len(state.diagnostics)):
+                    if state.diagnostics[index].owner is None:
+                        state.diagnostics[index] = replace(state.diagnostics[index], owner=function.name)
                 params.append(from_annotation(param.type_expr.name, param.type_expr.list_depth))
         state.signatures[function.name] = Signature(params=params, result=state.fresh(), names=names)
 
-    for function in program.functions.values():
+    for function in selected:
+        before = len(state.diagnostics)
         _infer_function(state, function.decl)
+        for index in range(before, len(state.diagnostics)):
+            if state.diagnostics[index].owner is None:
+                state.diagnostics[index] = replace(state.diagnostics[index], owner=function.name)
 
-    for function in program.functions.values():
+    for function in selected:
         signature = state.signatures[function.name]
-        if function.has_hole or _depends_on_hole(program, function.name):
+        if function.has_hole or _depends_on_hole(program, function.name, allowed=only):
             signature.params = [state.chase(ty) for ty in signature.params]
             signature.result = state.chase(signature.result)
             continue
@@ -115,6 +158,7 @@ def infer_program(program: ResolvedProgram) -> ResolvedProgram:
                         message=f"cannot infer type of {function.name}.{name}; add an annotation",
                         span=function.decl.span,
                         target=f"{function.name}.{name}",
+                        owner=function.name,
                     )
                 )
         result = state.chase(signature.result)
@@ -125,14 +169,13 @@ def infer_program(program: ResolvedProgram) -> ResolvedProgram:
                     message=f"cannot infer return type of {function.name}; add an annotation",
                     span=function.decl.span,
                     target=function.name,
+                    owner=function.name,
                 )
             )
-        function.decl  # keep body
         signature.params = [state.chase(ty) for ty in signature.params]
         signature.result = result
 
-    program.diagnostics = _dedupe(list(program.diagnostics) + state.diagnostics)
-    program.signatures = {
+    signatures = {
         name: Signature(
             params=[state.chase(ty) for ty in sig.params],
             result=state.chase(sig.result),
@@ -140,7 +183,7 @@ def infer_program(program: ResolvedProgram) -> ResolvedProgram:
         )
         for name, sig in state.signatures.items()
     }
-    return program
+    return state, signatures
 
 
 def _infer_function(state: InferState, decl: ast.FunctionDef) -> None:
@@ -213,6 +256,43 @@ def _infer_block(
             cond = _infer_expr(state, stmt.condition, env, current, implicit)
             state.unify(cond, BOOL, stmt.condition.span, "while condition must be Bool")
             _infer_block(state, stmt.body.statements, env, set(current), implicit)
+            continue
+        if isinstance(stmt, ast.For):
+            iterable = state.chase(_infer_expr(state, stmt.iterable, env, current, implicit))
+            if iterable.kind == "Var":
+                elem = state.fresh()
+                state.unify(iterable, list_of(elem), stmt.span, "for requires a list")
+                iterable = list_of(elem)
+            if iterable.kind != "List" or iterable.elem is None:
+                state.diagnostics.append(
+                    Diagnostic(
+                        code="E12",
+                        message="for requires a list",
+                        span=stmt.iterable.span,
+                        received=iterable.show(),
+                    )
+                )
+                elem = state.fresh()
+            else:
+                elem = iterable.elem
+            if stmt.name in current:
+                state.diagnostics.append(
+                    Diagnostic(
+                        code="E02",
+                        message=f"loop variable {stmt.name} shadows an existing local",
+                        span=stmt.span,
+                        target=stmt.name,
+                    )
+                )
+            previous = env.get(stmt.name)
+            env[stmt.name] = elem
+            body_defined = set(current)
+            body_defined.add(stmt.name)
+            _infer_block(state, stmt.body.statements, env, body_defined, implicit)
+            if previous is None:
+                env.pop(stmt.name, None)
+            else:
+                env[stmt.name] = previous
             continue
     return returned, current
 
@@ -330,6 +410,20 @@ def _infer_call(
             if name in bound:
                 state.unify(bound[name], expected, expr.span, f"field {expr.callee}.{name} has the wrong type")
         return record_of(expr.callee)
+    if expr.callee_kind == "builtin" or (expr.callee in BUILTINS and expr.callee not in state.signatures):
+        arity = BUILTINS[expr.callee]
+        if len(expr.args) != arity:
+            state.diagnostics.append(
+                Diagnostic(
+                    code="E05",
+                    message=f"{expr.callee} expects {arity} arguments, got {len(expr.args)}",
+                    span=expr.span,
+                    target=expr.callee,
+                )
+            )
+        for arg_ty in arg_types:
+            state.unify(arg_ty, INT, expr.span, f"{expr.callee} requires Int")
+        return INT
     signature = state.signatures.get(expr.callee)
     if signature is None:
         return state.fresh()
@@ -478,6 +572,14 @@ def _infer_method(
         elif len(expr.args) > 2:
             state.diagnostics.append(Diagnostic(code="E05", message="sort expects a key and optional direction", span=expr.span))
         return receiver
+    if expr.name in AGGREGATES:
+        if expr.args:
+            state.diagnostics.append(
+                Diagnostic(code="E05", message=f"{expr.name} expects 0 arguments", span=expr.span)
+            )
+        expected = INT if expr.name == "sum" else BOOL
+        state.unify(elem, expected, expr.span, f"{expr.name} requires {expected.show()} elements")
+        return expected
     state.diagnostics.append(
         Diagnostic(code="E03", message=f"unknown method {expr.name}", span=expr.span, target=expr.name)
     )
@@ -509,15 +611,22 @@ def _field_type(state: InferState, receiver: Ty, name: str, span: Span) -> Ty:
     return state.fresh()
 
 
-def _depends_on_hole(program: ResolvedProgram, name: str, seen: set[str] | None = None) -> bool:
+def _depends_on_hole(
+    program: ResolvedProgram,
+    name: str,
+    seen: set[str] | None = None,
+    allowed: set[str] | None = None,
+) -> bool:
     seen = set() if seen is None else seen
     if name in seen or name not in program.functions:
+        return False
+    if allowed is not None and name not in allowed:
         return False
     seen.add(name)
     function = program.functions[name]
     if function.has_hole:
         return True
-    return any(_depends_on_hole(program, callee, seen) for callee in function.calls)
+    return any(_depends_on_hole(program, callee, seen, allowed) for callee in function.calls)
 
 
 def _require_type_name(state: InferState, name: str, records: set[str], span: Span) -> None:
@@ -561,6 +670,8 @@ def _has_hole(statements: list[ast.Stmt]) -> bool:
             if stmt.else_block and _has_hole(stmt.else_block.statements):
                 return True
         if isinstance(stmt, ast.While) and _has_hole(stmt.body.statements):
+            return True
+        if isinstance(stmt, ast.For) and _has_hole(stmt.body.statements):
             return True
     return False
 

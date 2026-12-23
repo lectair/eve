@@ -251,6 +251,9 @@ def _register_holes(graph: SemanticGraph, entity: FunctionEntity, stmt: ast.Stmt
     if isinstance(stmt, ast.While):
         for inner in stmt.body.statements:
             _register_holes(graph, entity, inner)
+    if isinstance(stmt, ast.For):
+        for inner in stmt.body.statements:
+            _register_holes(graph, entity, inner)
 
 
 def _collect_returns(fn: ast.FunctionDef) -> list[ast.Return]:
@@ -269,6 +272,8 @@ def _walk_returns(statements: list[ast.Stmt], found: list[ast.Return]) -> None:
                 _walk_returns(stmt.else_block.statements, found)
         elif isinstance(stmt, ast.While):
             _walk_returns(stmt.body.statements, found)
+        elif isinstance(stmt, ast.For):
+            _walk_returns(stmt.body.statements, found)
 
 
 def _replace_hole(statements: list[ast.Stmt], name: str, replacement: list[ast.Stmt]) -> bool:
@@ -282,6 +287,8 @@ def _replace_hole(statements: list[ast.Stmt], name: str, replacement: list[ast.S
             if stmt.else_block is not None and _replace_hole(stmt.else_block.statements, name, replacement):
                 return True
         if isinstance(stmt, ast.While) and _replace_hole(stmt.body.statements, name, replacement):
+            return True
+        if isinstance(stmt, ast.For) and _replace_hole(stmt.body.statements, name, replacement):
             return True
     return False
 
@@ -307,6 +314,10 @@ def _walk_methods_stmt(stmt: ast.Stmt, name: str, found: list[ast.MethodCall]) -
                 _walk_methods_stmt(inner, name, found)
     elif isinstance(stmt, ast.While):
         _walk_methods_expr(stmt.condition, name, found)
+        for inner in stmt.body.statements:
+            _walk_methods_stmt(inner, name, found)
+    elif isinstance(stmt, ast.For):
+        _walk_methods_expr(stmt.iterable, name, found)
         for inner in stmt.body.statements:
             _walk_methods_stmt(inner, name, found)
 
@@ -357,6 +368,10 @@ def _walk_calls_stmt(stmt: ast.Stmt, name: str, found: list[ast.Call]) -> None:
                 _walk_calls_stmt(inner, name, found)
     elif isinstance(stmt, ast.While):
         _walk_calls_expr(stmt.condition, name, found)
+        for inner in stmt.body.statements:
+            _walk_calls_stmt(inner, name, found)
+    elif isinstance(stmt, ast.For):
+        _walk_calls_expr(stmt.iterable, name, found)
         for inner in stmt.body.statements:
             _walk_calls_stmt(inner, name, found)
 

@@ -1,6 +1,6 @@
 # eve architecture (implemented)
 
-This document describes the implementation as it exists after milestone 4. Later sections of the specification remain unimplemented.
+This document describes the implementation as it exists after milestone 4.5. Later sections of the specification remain unimplemented.
 
 ## Pipeline
 
@@ -24,7 +24,7 @@ The interpreter walks a cloned, validated snapshot. It does not reparse source, 
 
 `eve.parser.lexer` tokenizes UTF-8 text, normalizes CRLF to LF, rejects tab indentation, and emits `NL` / `INDENT` / `DEDENT`. Four spaces make one level. Empty lines and `#` comments do not change indentation. Newlines inside `()` or `[]` are ignored. A later line that starts with `.` at a deeper indent continues the previous expression.
 
-A UTF-8 BOM is skipped. After `.`, reserved words are accepted as selector names.
+A UTF-8 BOM is skipped. After `.`, reserved words are accepted as selector names. `for` and `in` are control words. `min`, `max`, and `abs` remain ordinary names.
 
 `eve.parser.parser` feeds those tokens to Lark using `src/eve/parser/eve.lark`, which follows specification §8.1. The transformer builds explicit AST nodes with source spans.
 
@@ -43,31 +43,33 @@ Holes live in a separate namespace from values. A hole keeps its identity until 
 
 The graph stores symbols, function entities, holes, dependency edges, and reverse lookups. Each successful edit increments the revision counter. A failed edit leaves the previous in-memory revision unchanged.
 
-`resolve` with a block splices those statements in place of the hole, including a hole nested in `if` or `while`. `resolve name = expr` is rejected for a block hole.
+`resolve` with a block splices those statements in place of the hole, including a hole nested in `if`, `while`, or `for`. `resolve name = expr` is rejected for a block hole.
 
 `replace f.return` rewrites the unique return expression. `replace f.name` rewrites a unique call or collection method and keeps a method receiver. Zero or several matches are rejected. Argument selectors remain unimplemented.
 
 ## Symbol resolution
 
-After edits are applied, names are resolved against parameters, definitely assigned locals, and declared functions. Forward references are allowed. A call to a function that is still missing is recorded as a pending reference and diagnosed as `E03` for a complete file load.
+After edits are applied, names are resolved against parameters, definitely assigned locals, declared functions, and builtins. Forward references are allowed. A call to a function that is still missing is recorded as a pending reference and diagnosed as `E03` for a complete file load.
 
-A local created in only one branch of an `if`, or only inside a `while`, is not visible after that construct.
+A local created in only one branch of an `if`, only inside a `while`, or only as a `for` binding is not visible after that construct. A `for` binding cannot shadow a parameter or an already defined local.
+
+Resolve and type diagnostics that belong to one function carry that function as `owner`. Parse errors, duplicate declarations, and failed edits have no owner and remain program-wide.
 
 ## Type inference
 
-`eve.types.infer` assigns each function one monomorphic signature. Unannotated parameters start as unification variables. Operators, calls, fields, returns, and collection operations constrain those variables. Recursive groups share signatures created before body checking.
+`eve.types.infer` assigns each function one monomorphic signature. Unannotated parameters start as unification variables. Operators, calls, fields, returns, collection operations, `for` bindings, and builtins constrain those variables. Recursive groups share signatures created before body checking.
 
-A hole may leave constraints partial. A complete function whose uses do not determine a unique type reports `E24`. Empty lists need context. `Bool` is not `Int`. There is no `Any` fallback.
+A hole may leave constraints partial. A complete function whose uses do not determine a unique type reports `E24`. Empty lists need context unless an operation such as `sum` fixes the element type. `Bool` is not `Int`. There is no `Any` fallback.
 
-Inference runs on the revision produced by load or apply. `prepare` consumes those results and does not analyze a different revision.
+`check` uses whole-program inference. `prepare` runs a fresh inference pass over the reachable closure only. An unrelated caller therefore cannot contaminate the signature used to execute `main`. `execute` does not infer types.
 
 ## Execution snapshot
 
-`prepare(program, entry)` clones the reachable function bodies of one revision. A later edit cannot mutate that snapshot. A hole blocks execution only when it is reachable from the entry. Unreachable holes still fail `check`.
+`prepare(program, entry)` first rejects program-wide integrity diagnostics. It then checks resolve errors and type errors in the reachable closure, and clones those function bodies. A later edit cannot mutate that snapshot. A hole or local error blocks execution only when it is reachable from the entry. Unreachable holes and unreachable local errors still fail `check`.
 
-`execute(executable, input, limits)` creates a fresh execution state. Nested calls get independent frames. Arguments are evaluated left to right, once. Named arguments bind by field or parameter name.
+`execute(executable, input, limits)` creates a fresh execution state. Nested calls get independent frames. Arguments are evaluated left to right, once. Named arguments bind by field or parameter name. `for` evaluates its iterable once and walks the captured list.
 
-The interpreter does not reparse source, apply edits, or use Python `eval`/`exec`. Integer division uses floor semantics. `Bool` is not coerced to `Int`. Lists are homogeneous. `append` returns a new list. `sort` is stable. Negative indexes count from the end. Out-of-range access is `E26`.
+The interpreter does not reparse source, apply edits, or use Python `eval`/`exec`. Integer division uses floor semantics. `Bool` is not coerced to `Int`. Lists are homogeneous. `append` returns a new list. `sort` is stable. Negative indexes count from the end. Out-of-range access is `E26`. `min`, `max`, and `abs` accept only `Int`. `sum`, `any`, and `all` preserve the input list.
 
 ## Consolidation
 
@@ -78,7 +80,7 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 | Code | Meaning |
 |---|---|
 | E01 | Syntax or indentation error |
-| E02 | Duplicate declaration |
+| E02 | Duplicate declaration or illegal loop shadowing |
 | E03 | Undefined name, function, record, or type |
 | E05 | Arity or argument binding error |
 | E06 | Function used as a value |
@@ -103,8 +105,8 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 
 ## CLI
 
-`eve run FILE` reads the file from disk, applies its edits, prepares `main`, and prints the JSON result.  
-`eve check FILE` analyzes without executing.  
+`eve run FILE` reads the file from disk, applies its edits, prepares `main` from the reachable closure, and prints the JSON result.  
+`eve check FILE` analyzes the complete program without executing.  
 `eve build` exits 2 and reports that compilation is reserved.
 
 Sessions, JSON-RPC, context views, and SQLite persistence are not implemented yet.

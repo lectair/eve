@@ -13,6 +13,8 @@ KEYWORDS = {
     "if": "IF",
     "else": "ELSE",
     "while": "WHILE",
+    "for": "FOR",
+    "in": "IN",
     "true": "TRUE",
     "false": "FALSE",
     "begin": "BEGIN",

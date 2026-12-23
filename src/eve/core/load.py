@@ -48,6 +48,7 @@ def load_source(source: str, filename: str = "<memory>") -> ResolvedProgram:
                 edit_failed = True
 
     program = resolve_graph(graph, module, diagnostics)
+    program.resolve_diagnostics = list(program.diagnostics)
     return infer_program(program)
 
 
@@ -70,7 +71,11 @@ def apply_source(program: ResolvedProgram, text: str, filename: str = "<edit>") 
                 )
             )
     if diagnostics:
-        failed = infer_program(resolve_graph(program.graph, program.module, list(program.diagnostics) + diagnostics))
+        failed = resolve_graph(program.graph, program.module, list(program.resolve_diagnostics) + diagnostics)
+        failed.resolve_diagnostics = list(failed.diagnostics)
+        failed = infer_program(failed)
         failed.revision = program.revision
         return failed
-    return infer_program(resolve_graph(graph, program.module, []))
+    resolved = resolve_graph(graph, program.module, [])
+    resolved.resolve_diagnostics = list(resolved.diagnostics)
+    return infer_program(resolved)

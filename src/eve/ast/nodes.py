@@ -192,6 +192,16 @@ class While(Node):
 
 
 @dataclass
+class For(Node):
+    name: str
+    iterable: Expr
+    body: Block
+
+    def __post_init__(self) -> None:
+        self.kind = "for"
+
+
+@dataclass
 class Block(Node):
     statements: list[Stmt]
 
@@ -319,7 +329,7 @@ Expr = Union[
     Index,
     ListLit,
 ]
-Stmt = Union[Assign, Return, Hole, If, While, ErrorRegion]
+Stmt = Union[Assign, Return, Hole, If, While, For, ErrorRegion]
 Edit = Union[Replace, Insert, Resolve, Extend, Remove, Rename]
 Item = Union[FunctionDef, RecordDef, Edit, Batch, ErrorRegion]
 

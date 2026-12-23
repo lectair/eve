@@ -1,23 +1,26 @@
 # Implementation status
 
-Current milestone: **4 complete**. Stopped before milestone 5 as requested.
+Current milestone: **4.5 complete**. Stopped before milestone 5 as requested.
 
-Specification: `docs/eve-spec-v0.1.md`, Revision 5, 23 December 2026.
+Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 
 ## Completed
 
 - Milestones 1 and 2 remain in place: parser, resolver, `prepare`/`execute`, `eve run` / `eve check`.
 - Semantic graph with stable function and hole identities.
 - Sequential loading: declarations first as they appear, then `resolve` and `replace`.
-- Explicit holes and their resolution.
-- Unique `replace` of a return expression, call, or collection method.
+- Explicit holes and their resolution, including holes nested in `for`.
+- Unique `replace` of a return expression, call, or collection method, including targets inside loops.
 - Consolidation of the current declarations.
 - Snapshot cloning so an older prepared revision stays isolated.
-- Static type inference, records, field access, lists, conditionals, loops, locals, and named arguments.
-- Collection operations: `len`, `append`, `filter`, `map`, `sort`, `take`.
+- Static type inference, records, field access, lists, conditionals, `while`, `for`, locals, and named arguments.
+- Collection operations: `len`, `append`, `filter`, `map`, `sort`, `take`, `sum`, `any`, `all`.
+- Scalar builtins: `min`, `max`, `abs`.
+- `check` validates the whole program. `run` validates the reachable closure and can execute `main` when an independent function is invalid.
 - `examples/forward.eve` runs and prints `24`.
 - `examples/fibonacci.eve` runs and prints the length-10 sequence.
 - `examples/ranking.eve` filters, sorts, and takes ranked users.
+- `examples/streak.eve` computes the longest streak of values `>= 3`.
 - Canonical `tests/test_forward.py` covers A01–A03.
 
 ## Partial
@@ -49,13 +52,21 @@ Milestones 5–7: transactions, sessions, CLI context/graph/patch, JSON-RPC, pri
 | A12–A18 | Not started. Snapshot isolation of the 10/24 revisions remains covered. |
 | A19 | Partial: empty untyped list, invalid index, division by zero, and step-limit loop are diagnosed. |
 | A20 | Not started. |
+| A21 | Verified: `for` over lists, including empty, nested, and internal `return`. |
+| A22 | Verified: `min`, `max`, `abs` on `Int`; `Bool` and bad arity rejected. |
+| A23 | Verified: `sum`, `any`, `all`, empty contextual lists, and filter/map chaining. |
+| A24 | Verified: independent type error fails `check` and does not block `run` of `main`. |
+| A25 | Verified: independent incompatible caller fails `check`; `run` of `main` returns 6. |
+| A26 | Verified: hole inside `for` can be resolved. |
+| A27 | Verified: unique replace inside `for`; two matches rejected. |
+| A28 | Verified: reassigning the source list does not change the captured iteration. |
 | B01–B09 | Not started. Typed host input is milestone 6. |
 
 ## Last successful tests
 
 ```text
 python -m pytest tests -q
-76 passed
+111 passed
 ```
 
 ```text
@@ -78,13 +89,20 @@ eve run examples/ranking.eve
 [{"id": 2, "name": "bea", "score": 9, "active": true}, {"id": 1, "name": "ada", "score": 5, "active": true}]
 ```
 
+```text
+eve run examples/streak.eve
+3
+```
+
 ## Known limitations
 
-- Inference is monomorphic and whole-program for the current revision. Incremental reuse is not implemented yet.
+- Inference is monomorphic. `check` uses one signature per function for the whole program. `run` recomputes signatures for the reachable closure only.
+- Incremental inference reuse is not implemented yet.
 - A hole may leave types partial. Complete functions still require a unique inferred type or an annotation.
 - `main(input:T)` remains milestone 6.
 - No JSON-RPC, sessions, or context engine.
 - Argument-level and record edits belong to later milestones.
+- `break`, `continue`, `range`, and extra collection methods are not part of v0.1.
 
 ## Decisions
 
@@ -93,6 +111,7 @@ eve run examples/ranking.eve
 - `docs/decisions/003-milestone-2-edit-rejection.md` (superseded by 004)
 - `docs/decisions/004-graph-edits-and-snapshots.md`
 - `docs/decisions/005-type-inference.md`
+- `docs/decisions/006-milestone-4-5.md`
 
 ## Next action
 

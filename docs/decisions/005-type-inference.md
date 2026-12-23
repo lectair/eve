@@ -10,7 +10,7 @@ After names are resolved, `infer_program` walks the current graph and stores mon
 
 A hole may leave constraints partial. A function that still contains a hole, or that depends on one, is not forced to invent a complete signature. A complete function whose uses do not fix a unique type reports `E24` and asks for the smallest annotation. Empty lists need context. There is no `Any` fallback and no silent coercion.
 
-`load_source` and `apply_source` both re-run inference on the revision they publish. `prepare` clones reachable bodies from that same revision. A later edit cannot change types or values of an already prepared snapshot.
+`load_source` and `apply_source` both re-run whole-program inference on the revision they publish. After milestone 4.5, `prepare` infers only the reachable closure of the entry and then clones those bodies. A later edit cannot change types or values of an already prepared snapshot.
 
 Block holes still require `resolve name` plus a statement block. `resolve name = expr` remains reserved for automatic expression holes.
 

@@ -8,6 +8,8 @@ from eve.ast import nodes as ast
 from eve.ast.clone import clone_function
 from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic, Span
+from eve.runtime.builtins import AGGREGATES, BUILTINS
+from eve.types.infer import infer_closure
 from eve.runtime.values import (
     BoolValue,
     IntValue,
@@ -60,9 +62,10 @@ class RuntimeFailure(Exception):
 
 
 def prepare(program: ResolvedProgram, entry: str = "main") -> PrepareResult:
-    # Parse, resolve, and edit errors always block preparation of a broken module.
-    if program.diagnostics:
-        return PrepareResult(None, program.diagnostics)
+    resolve_diagnostics = list(program.resolve_diagnostics or program.diagnostics)
+    integrity = [diagnostic for diagnostic in resolve_diagnostics if diagnostic.owner is None]
+    if integrity:
+        return PrepareResult(None, integrity)
 
     if entry not in program.functions:
         return PrepareResult(
@@ -77,7 +80,13 @@ def prepare(program: ResolvedProgram, entry: str = "main") -> PrepareResult:
         )
 
     reachable = _reachable(program, entry)
-    prep_diagnostics: list[Diagnostic] = []
+    reachable_set = set(reachable)
+    prep_diagnostics = [
+        diagnostic
+        for diagnostic in resolve_diagnostics
+        if diagnostic.owner in reachable_set
+    ]
+    prep_diagnostics.extend(infer_closure(program, reachable_set))
     functions: dict[str, ast.FunctionDef] = {}
     for name in reachable:
         resolved = program.functions[name]
@@ -103,7 +112,7 @@ def prepare(program: ResolvedProgram, entry: str = "main") -> PrepareResult:
         functions[name] = clone_function(resolved.decl)
 
     if prep_diagnostics:
-        return PrepareResult(None, prep_diagnostics)
+        return PrepareResult(None, _dedupe_diagnostics(prep_diagnostics))
     return PrepareResult(
         Executable(
             program=program,
@@ -205,6 +214,11 @@ def _hole_in_stmt(stmt: ast.Stmt) -> ast.Hole | None:
                 if found:
                     return found
     if isinstance(stmt, ast.While):
+        for inner in stmt.body.statements:
+            found = _hole_in_stmt(inner)
+            if found:
+                return found
+    if isinstance(stmt, ast.For):
         for inner in stmt.body.statements:
             found = _hole_in_stmt(inner)
             if found:
@@ -331,6 +345,33 @@ class _State:
                     if result is not None:
                         return result
                 continue
+            if isinstance(stmt, ast.For):
+                iterable = self._eval(stmt.iterable, function, frame)
+                if not isinstance(iterable, ListValue):
+                    raise RuntimeFailure(
+                        Diagnostic(
+                            code="E12",
+                            message="for requires a list",
+                            span=stmt.iterable.span,
+                            expected="List",
+                            received=type_name(iterable),
+                        )
+                    )
+                previous = frame.get(stmt.name)
+                had_previous = stmt.name in frame
+                try:
+                    for item in iterable.items:
+                        self.step(stmt.span)
+                        frame[stmt.name] = item
+                        result = self._exec_statements(function, frame, stmt.body.statements)
+                        if result is not None:
+                            return result
+                finally:
+                    if had_previous:
+                        frame[stmt.name] = previous
+                    else:
+                        frame.pop(stmt.name, None)
+                continue
             raise RuntimeFailure(
                 Diagnostic(
                     code="U01",
@@ -420,6 +461,8 @@ class _State:
         implicit: Value | None,
     ) -> Value:
         evaluated = [(arg, self._eval(arg.value, function, frame, implicit)) for arg in expr.args]
+        if expr.callee_kind == "builtin" or (expr.callee in BUILTINS and expr.callee not in self.executable.functions):
+            return _eval_builtin(expr.callee, [value for _arg, value in evaluated], expr.span)
         if expr.callee_kind == "record":
             record = self.executable.program.records.get(expr.callee)
             if record is None:
@@ -494,9 +537,82 @@ class _State:
             else:
                 decorated.sort(key=lambda row: (row[0], row[1]))
             return ListValue(tuple(row[2] for row in decorated))
+        if expr.name in AGGREGATES:
+            if expr.args:
+                raise RuntimeFailure(
+                    Diagnostic(code="E05", message=f"{expr.name} expects 0 arguments", span=expr.span)
+                )
+            return _eval_aggregate(expr.name, receiver, expr.span)
         raise RuntimeFailure(
             Diagnostic(code="E03", message=f"unknown method {expr.name}", span=expr.span, target=expr.name)
         )
+
+
+def _eval_builtin(name: str, args: list[Value], span: Span) -> Value:
+    arity = BUILTINS[name]
+    if len(args) != arity:
+        raise RuntimeFailure(
+            Diagnostic(code="E05", message=f"{name} expects {arity} arguments, got {len(args)}", span=span, target=name)
+        )
+    ints: list[int] = []
+    for value in args:
+        if not isinstance(value, IntValue):
+            raise RuntimeFailure(
+                Diagnostic(
+                    code="E12",
+                    message=f"{name} requires Int",
+                    span=span,
+                    expected="Int",
+                    received=type_name(value),
+                )
+            )
+        ints.append(value.value)
+    if name == "abs":
+        number = ints[0]
+        return IntValue(number if number >= 0 else -number)
+    if name == "min":
+        return IntValue(ints[0] if ints[0] <= ints[1] else ints[1])
+    return IntValue(ints[0] if ints[0] >= ints[1] else ints[1])
+
+
+def _eval_aggregate(name: str, receiver: ListValue, span: Span) -> Value:
+    if name == "sum":
+        total = 0
+        for item in receiver.items:
+            if not isinstance(item, IntValue):
+                raise RuntimeFailure(Diagnostic(code="E12", message="sum requires Int elements", span=span))
+            total += item.value
+        return IntValue(total)
+    if name == "any":
+        for item in receiver.items:
+            if not isinstance(item, BoolValue):
+                raise RuntimeFailure(Diagnostic(code="E12", message="any requires Bool elements", span=span))
+            if item.value:
+                return BoolValue(True)
+        return BoolValue(False)
+    for item in receiver.items:
+        if not isinstance(item, BoolValue):
+            raise RuntimeFailure(Diagnostic(code="E12", message="all requires Bool elements", span=span))
+        if not item.value:
+            return BoolValue(False)
+    return BoolValue(True)
+
+
+def _dedupe_diagnostics(diagnostics: list[Diagnostic]) -> list[Diagnostic]:
+    seen: set[tuple] = set()
+    unique: list[Diagnostic] = []
+    for diagnostic in diagnostics:
+        key = (
+            diagnostic.code,
+            diagnostic.message,
+            diagnostic.owner,
+            None if diagnostic.span is None else (diagnostic.span.start_offset, diagnostic.span.end_offset),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(diagnostic)
+    return unique
 
 
 def _binary(op: str, left: Value, right: Value, span: Span) -> Value:

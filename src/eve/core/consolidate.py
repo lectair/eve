@@ -66,6 +66,10 @@ def _stmt(stmt: ast.Stmt, indent: int) -> str:
         lines = [f"{pad}while {_expr(stmt.condition)}"]
         lines.extend(_stmt(inner, indent + 1) for inner in stmt.body.statements)
         return "\n".join(lines)
+    if isinstance(stmt, ast.For):
+        lines = [f"{pad}for {stmt.name} in {_expr(stmt.iterable)}"]
+        lines.extend(_stmt(inner, indent + 1) for inner in stmt.body.statements)
+        return "\n".join(lines)
     raise ConsolidateError(f"cannot consolidate statement {stmt.kind}")
 
 

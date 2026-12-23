@@ -24,6 +24,7 @@ class ResolvedProgram:
     functions: dict[str, ResolvedFunction]
     records: dict[str, RecordDef]
     diagnostics: list[Diagnostic] = field(default_factory=list)
+    resolve_diagnostics: list[Diagnostic] = field(default_factory=list)
     revision: int | None = None
     graph: SemanticGraph | None = None
     pending_references: tuple[str, ...] = ()

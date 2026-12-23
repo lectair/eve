@@ -87,6 +87,21 @@ User(id:Int, name:Str, score:Int, active:Bool)
     assert record.fields[0].type_expr.name == "Int"
 
 
+def test_parse_for_loop_keeps_binding_and_body():
+    source = """\
+fn total(values:Int[])
+    result = 0
+    for value in values
+        result = result + value
+    return result
+"""
+    module = parse_source(source, filename="for.eve")
+    assert module.diagnostics == []
+    body = module.functions[0].body.statements
+    assert [stmt.kind for stmt in body] == ["assign", "for", "return"]
+    assert body[1].name == "value"
+
+
 def test_parse_fibonacci_control_flow_and_collections():
     source = """\
 fn main()

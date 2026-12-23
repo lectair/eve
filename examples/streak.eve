@@ -1,0 +1,13 @@
+fn main()
+    return longest([3, 4, 0, 3, 3, 3])
+
+fn longest(events:Int[])
+    current = 0
+    best = 0
+    for event in events
+        if event >= 3
+            current = current + 1
+            best = max(best, current)
+        else
+            current = 0
+    return best

@@ -6,6 +6,8 @@ Lucas Klein · 22 de diciembre de 2026 · v0.1 · Especificación de implementac
 
 eve es un lenguaje de programación para modelos de lenguaje. Su objetivo es reducir el coste total de construir y modificar software correcto. La idea central es que el modelo pueda seguir escribiendo hacia delante mientras cambia cualquier parte del programa ya escrito.
 
+**Revisión 6 · 23 de diciembre de 2026 · eve v0.1 interpretado.** Tras el hito 4, una evaluación externa independiente confirmó el intérprete y encontró dos límites concretos: la iteración `while` obliga a generar índices y longitudes, y un error local en una función independiente impedía ejecutar `main`. El hito 4.5, intercalado entre los hitos 4 y 5, añade `for`/`in`, los escalares `min`, `max` y `abs`, las agregaciones `sum`, `any` y `all`, y separa la validación global de `check` de la validación alcanzable de `run`. No se renumeran los siete hitos. Se conservan A01–A20 y B01–B09. Se añaden A21–A28.
+
 **Revisión 5 · 23 de diciembre de 2026 · eve v0.1 interpretado.** Se fija la separación entre el grafo editable y la ejecución (§8.4). Se distinguen cuatro costes (§6.1) y se adelanta la evaluación de compilación nativa al roadmap experimental (§7.1). Se conservan la gramática, la interfaz pública, los siete hitos y los casos A01–A20 y B01–B09. Define el comportamiento que se debe construir. La implementación y las mediciones de rendimiento siguen pendientes.
 
 **Revisión 4.** Se mantienen el lenguaje y los hitos. Se precisan los reintentos, la separación de borradores y vistas por cliente, el origen de cada lectura y la validación del transporte. Las regresiones se prueban dentro de los casos existentes.
@@ -87,7 +89,7 @@ eve v0.1 combina funciones, control imperativo y transformaciones de datos sobre
 
 - El punto de entrada es `main()`. Las funciones y registros se resuelven por nombre en su ámbito, aunque aparezcan después de su uso.
 - Los cuerpos se ejecutan en orden. Las dependencias entre declaraciones no autorizan reordenar lecturas, escrituras o llamadas con efectos. Las ediciones se aplican antes de ejecutar.
-- El núcleo inicial admite funciones, parámetros, variables locales, retorno, aritmética, comparaciones y condicionales. Completar v0.1 con registros, listas, iteración y operaciones de colección.
+- El núcleo inicial admite funciones, parámetros, variables locales, retorno, aritmética, comparaciones y condicionales. Completar v0.1 con registros, listas, iteración `while` y `for`, y operaciones de colección.
 - Admitir declaraciones compactas como `double(x) = x * 2` y registros como `User(id:Int, name:Str, active:Bool)`. Ambas formas se normalizan internamente.
 - Preferir datos inmutables por defecto. Posponer la mutación compartida. Rechazar ciclos de inicialización sin un orden válido. Distinguirlos de las llamadas recursivas.
 
@@ -124,7 +126,7 @@ Tras cada unidad sintáctica completa, revisar el nodo afectado y sus dependient
 | Estado | Consecuencia |
 |---|---|
 | Pendiente | Guardar el borrador y permitir consultas. Bloquear la ejecución que dependa de ese elemento. |
-| Error | Localizar el conflicto y rechazar la edición incompatible. |
+| Error | Localizar el conflicto y rechazar la edición incompatible. Un error local de una función inalcanzable no impide ejecutar otra entrada válida. |
 | Resuelto | Permitir ejecutar si todas las dependencias alcanzables están resueltas. |
 
 El diagnóstico incluye código, destino, causa y, si procede, valor esperado y recibido. Ejemplo: `E12 checkout.total expected=Int received=Str source=Order.price`. El chequeo completo previo a distribuir el programa exige resolver todos los pendientes obligatorios.
@@ -211,7 +213,7 @@ Para v0.2, experimentar con una operación general de generación a partir de es
 
 ### 4.3. Biblioteca estándar desde el diseño inicial
 
-El núcleo debe resolver nombres de biblioteca, comprobar argumentos y componer operaciones sin conocer el dominio de cada módulo. La vista L1 muestra solo las firmas utilizadas. Reservar la carga de documentación y ejemplos para las consultas que los necesiten. Implementar primero listas con len, append, filter, map, sort y take. Añadir adaptadores especializados de manera independiente.
+El núcleo debe resolver nombres de biblioteca, comprobar argumentos y componer operaciones sin conocer el dominio de cada módulo. La vista L1 muestra solo las firmas utilizadas. Reservar la carga de documentación y ejemplos para las consultas que los necesiten. Implementar primero listas con len, append, filter, map, sort, take, sum, any y all. Los escalares min, max y abs forman parte del núcleo y no requieren importación. Añadir adaptadores especializados de manera independiente.
 
 **Objetivo de diseño para v0.2.** Este ejemplo propone una API de biblioteca, todavía sin implementación. El transporte de pruebas simula una API con productos de campos id, title, priceCents y stock. Los precios se expresan en céntimos enteros.
 
@@ -246,6 +248,63 @@ El parámetro offset identifica el nombre de la clave de consulta, no una variab
 
 **Criterio de incorporación.** Antes de ampliar la biblioteca, comparar la versión explícita y la abreviada en varias tareas. Contar la firma, ejemplos necesarios, código generado, reintentos y casos límite. Si el ahorro depende de esconder una decisión importante, mantenerla como parámetro explícito. Para estimar frecuencia real hará falta una muestra de tareas representativas. Estos casos solo permiten priorizar prototipos.
 
+### 4.4. Hito 4.5: iteración, agregación y ejecución aislada
+
+El hito 4.5 reduce tokens de generación y permite que agentes independientes dejen funciones incompletas o inválidas sin bloquear una entrada ya válida. No sustituye al hito 5.
+
+```eve
+fn total(values:Int[])
+    result = 0
+    for value in values
+        result = result + value
+    return result
+```
+
+```eve
+fn total(users:User[])
+    return users.filter(.active).map(.score).sum()
+
+User(active:Bool, score:Int)
+```
+
+```eve
+fn longest(events:Int[])
+    current = 0
+    best = 0
+    for event in events
+        if event >= 3
+            current = current + 1
+            best = max(best, current)
+        else
+            current = 0
+    return best
+```
+
+Aceptar `[]` → 0, `[3]` → 1, `[3,4,0,3,3,3]` → 3, `[2,2]` → 0 y `[5,4,0,3]` → 2. No añadir `break`, `continue`, `range`, comprensiones ni más métodos de colección en este hito.
+
+```eve
+fn main()
+    return 42
+
+fn unfinished()
+    return 1 + true
+```
+
+`check` informa el error de `unfinished` y falla. `run` ejecuta `main` y devuelve 42. El mismo criterio vale para un hueco independiente. Un error alcanzable, un hueco alcanzable o una edición estructural inválida siguen impidiendo `run`.
+
+```eve
+fn main()
+    return twice(3)
+
+fn twice(n)
+    return n + n
+
+fn other()
+    return twice("x")
+```
+
+`check` detecta el uso monomorfo incompatible. `run` infiere solo `main` y `twice` y devuelve 6.
+
 ## 5. Herramientas y plan de implementación
 
 **Identidad.** Lenguaje y CLI `eve`, extensión `.eve`, compilador futuro `evec`, servidor de lenguaje `eve-lsp`. Ejemplos de archivos: `main.eve`, `engine.eve`, `agent.eve`. Reservar `eve.toml` para configuración y `eve.lock` para dependencias resueltas.
@@ -258,6 +317,7 @@ El parámetro offset identifica el nombre de la clave de consulta, no una variab
 | 2 | Intérprete y símbolos | Ejecutar la versión consolidada con referencias adelantadas. |
 | 3 | Grafo, huecos y edición | Superar las cinco etapas del primer ejemplo. |
 | 4 | Tipos, registros, colecciones y bucles | Detectar usos incompatibles y completar ranking y Fibonacci. |
+| 4.5 | Iteración for, escalares mínimos, agregaciones y aislamiento de ejecución | Recorrer listas sin índices, agregar colecciones y ejecutar main aunque otra función independiente sea inválida. |
 | 5 | Transacciones, consolidación y persistencia | Probar insert y cambios de argumentos, superar el conflicto de ranking y recuperar la sesión sin duplicar operaciones. |
 | 6 | Consultas y CLI | Consultar L0–L3, dependencias e impacto sin enviar archivos completos. |
 | 7 | Integración y medición | Comparar tareas idénticas con y sin edición estructural. |
@@ -353,7 +413,7 @@ Esta línea complementa el roadmap anterior. Las versiones son ventanas de inves
 
 Texto UTF-8. Normalizar CRLF a LF. Cuatro espacios por nivel, sin tabuladores de sangría. Las líneas vacías y los comentarios desde `#` fuera de cadenas no alteran la indentación. Dentro de paréntesis o corchetes, los saltos son espacios. Al final del archivo cerrar la última línea y los bloques abiertos por sangría. Un fragmento transmitido a medias solo se analiza al recibir una unidad completa o una señal explícita de fin.
 
-Identificadores sensibles a mayúsculas con patrón ASCII `[A-Za-z_][A-Za-z_0-9]*`. Los registros empiezan en mayúscula y el resto de nombres en minúscula o guion bajo. Reservar palabras de control, literales y tipos. Tras punto se admiten palabras como `return` en selectores. Cadenas de comillas dobles con escapes JSON. Enteros decimales sin signo en el léxico, con menos unario en la gramática. Identificar NL, INDENT y DEDENT antes de construir el árbol.
+Identificadores sensibles a mayúsculas con patrón ASCII `[A-Za-z_][A-Za-z_0-9]*`. Los registros empiezan en mayúscula y el resto de nombres en minúscula o guion bajo. Reservar palabras de control, literales y tipos. `for` e `in` son palabras de control. `min`, `max` y `abs` no se reservan. Tras punto se admiten palabras como `return` en selectores. Cadenas de comillas dobles con escapes JSON. Enteros decimales sin signo en el léxico, con menos unario en la gramática. Identificar NL, INDENT y DEDENT antes de construir el árbol.
 
 EBNF de referencia. Los corchetes indican una parte opcional, las llaves repetición y los símbolos entre comillas texto literal. NAME es un identificador de valor, TYPE uno de tipo. Destinos y huecos tienen espacios de nombres separados.
 
@@ -368,7 +428,8 @@ params  = "(" [ param { "," param } ] ")" ;
 param   = NAME [ ":" type ] ;
 block   = NL INDENT stmt { stmt } DEDENT ;
 stmt    = NAME "=" expr NL | "return" expr NL | "?" NAME NL
-        | "if" expr block [ "else" block ] | "while" expr block ;
+        | "if" expr block [ "else" block ] | "while" expr block
+        | "for" NAME "in" expr block ;
 batch   = "begin" NL INDENT edit { edit } DEDENT "commit" NL ;
 edit    = "replace" target "=" expr NL
         | "insert" NAME "." ("before" | "after") "(" NAME ")" block
@@ -394,9 +455,11 @@ Permitir salto de línea antes de un punto de encadenamiento si la línea contin
 - Evaluar argumentos de izquierda a derecha una sola vez. Primero los posicionales, después los nombrados. Rechazar nombres desconocidos, duplicados y argumentos ausentes. Los constructores usan los campos declarados en su orden. El acceso a campos se resuelve por tipo nominal.
 - Int de precisión arbitraria, Bool distinto de Int, Str Unicode, registros inmutables y listas homogéneas. El operador + acepta dos Int o dos Str del mismo tipo. Resto de aritmética para Int. División entera hacia abajo y resto asociado. Rechazar divisor cero. Igualdad estructural entre valores del mismo tipo. Orden numérico o lexicográfico para Str. Comparaciones y condiciones estrictamente tipadas.
 - Cada función tiene ámbito local. La primera asignación crea un enlace. Una reasignación conserva el tipo sin modificar valores compartidos. Una variable creada en una rama se puede leer tras el if solo si queda definida en todas las rutas que continúan. Un bucle puede ejecutar cero iteraciones. No hay captura de nombres externos por las ediciones.
+- `for nombre in expr` evalúa `expr` una sola vez, exige una lista homogénea y recorre sus elementos en orden. El enlace de iteración es local al bucle, no sombrea un parámetro ni un local ya definido y no queda visible después. Una lista vacía ejecuta cero vueltas. Reasignar la variable de origen dentro del bucle no altera la lista que se recorre. Las asignaciones a locales exteriores se conservan. `return` e `if` pueden aparecer en el cuerpo. Rechazar la iteración sobre un tipo que no sea lista.
 - Toda función completa retorna un valor en todas las rutas que terminan. Recursión permitida. La entrada es `main()` o `main(input:T)` con un único argumento tipado proporcionado por el anfitrión (§13.2). Un módulo de funciones puede pasar check sin main. run requiere main.
-- Inferir por unificación de restricciones de llamadas, operadores, campos y retornos. En v0.1 cada función tiene una firma monomorfa por programa. Resolver grupos recursivos juntos. Cuando los usos no fijen un tipo único, pedir la anotación mínima, también para listas vacías sin contexto. Prohibido asumir Any, coerciones silenciosas o elegir por orden de archivos. Un hueco puede conservar restricciones parciales.
-- Listas con `.len`, índices desde cero, negativos desde el final, append, filter, map, sort y take. filter requiere Bool. map proyecta una expresión por elemento. sort es estable, ascendente por defecto. take limita la cantidad a entre cero y la longitud. Acceso fuera de rango es error de ejecución. Todas conservan la entrada.
+- Inferir por unificación de restricciones de llamadas, operadores, campos y retornos. En v0.1 cada función tiene una firma monomorfa por programa. Resolver grupos recursivos juntos. Cuando los usos no fijen un tipo único, pedir la anotación mínima, también para listas vacías sin contexto. Prohibido asumir Any, coerciones silenciosas o elegir por orden de archivos. Un hueco puede conservar restricciones parciales. `check` infiere el programa completo. `run` infiere solo el cierre alcanzable de la entrada, de modo que un llamador independiente no contamine esa firma. No introducir polimorfismo para resolver ese conflicto.
+- Listas con `.len`, índices desde cero, negativos desde el final, append, filter, map, sort, take, sum, any y all. filter requiere Bool. map proyecta una expresión por elemento. sort es estable, ascendente por defecto. take limita la cantidad a entre cero y la longitud. Acceso fuera de rango es error de ejecución. Todas conservan la entrada. `Int[].sum()` devuelve Int y `0` si la lista está vacía. `Bool[].any()` devuelve Bool y `false` si está vacía. `Bool[].all()` devuelve Bool y `true` si está vacía. Esas operaciones pueden fijar el tipo de una lista vacía cuando el contexto basta.
+- `min(a, b)`, `max(a, b)` y `abs(x)` aceptan solo Int, devuelven Int, validan la aridad con rigor y no convierten Bool. Son puros, deterministas y están disponibles sin importación. Una función de usuario con el mismo nombre tiene prioridad. Un local con ese nombre no se usa como función.
 
 ### 8.3. Límites del primer lanzamiento
 
@@ -412,13 +475,13 @@ execute(executable, input, limits) -> value | runtime_error
 ```
 
 1. **Fijar la entrada.** La CLI y JSON-RPC seleccionan el origen siguiendo el §13.3. Usar una revisión exacta o una instantánea de disco. Resolver una sola vez el punto de entrada y sus dependencias alcanzables. Reutilizar el análisis ya válido de esa versión. check comprueba todo el programa y nunca invoca execute.
-2. **Preparar sin ejecutar.** Los cambios de edición ya se aplicaron en Core. La vista ejecutable contiene únicamente cuerpos vigentes, referencias resueltas, tipos necesarios y enlaces a rangos para diagnósticos. No recorrer el historial en cada llamada. Al abrir desde disco se sigue procesando el texto completo, incluidas sus ediciones. Una dependencia alcanzable pendiente impide ejecutar. Un hueco aislado del punto de entrada no impide run.
+2. **Preparar sin ejecutar.** Los cambios de edición ya se aplicaron en Core. La vista ejecutable contiene únicamente cuerpos vigentes, referencias resueltas, tipos necesarios y enlaces a rangos para diagnósticos. No recorrer el historial en cada llamada. Al abrir desde disco se sigue procesando el texto completo, incluidas sus ediciones. Una dependencia alcanzable pendiente impide ejecutar. Un hueco aislado del punto de entrada no impide run. Un error de tipos o de nombres en una función inalcanzable tampoco impide run. prepare vuelve a inferir solo el cierre alcanzable de esa revisión. No filtra un diagnóstico global después de haber unificado el programa entero. Los errores de integridad, las identidades ambiguas y las ediciones estructurales inválidas siguen bloqueando check y run. Nunca se ejecuta una revisión anterior como sustituto.
 3. **Aislar cada invocación.** El anfitrión decodifica y valida la entrada antes de entrar en main. Crear un estado de ejecución nuevo con argumentos, variables locales, pila lógica de llamadas y presupuesto. Las llamadas recursivas tienen marcos independientes. Las operaciones de biblioteca comparten los tipos y reglas de evaluación de §8.2. No permitir que los valores de una invocación se filtren a otra.
 4. **Preservar la instantánea.** Una edición posterior afecta a ejecuciones nuevas. Si otra revisión se confirma durante run, la ejecución iniciada conserva la versión elegida, incluidos cuerpos y referencias de diagnóstico. Evitar mantener una transacción de escritura mientras corre un programa. Se permiten nodos inmutables compartidos o una copia acotada del estado necesario.
 5. **Terminar de forma explícita.** Las llamadas y vueltas de bucle deben consumir presupuesto aun cuando no produzcan salida. Comprobar la profundidad antes de entrar en otra llamada. Al fallar, devolver causa, función y posición de la instantánea ejecutada, sin resultados parciales ni excepciones Python como interfaz pública. Las cuotas del intérprete no sustituyen el aislamiento externo.
 6. **Mantener una única semántica.** El motor de ejecución no analiza texto, resuelve nombres de nuevo, escribe revisiones ni accede a clientes de IA. La CLI y RPC adaptan entradas, salidas y diagnósticos del mismo núcleo. La vista puede ser una referencia de solo lectura. En v0.1 no se exige otro árbol, formato persistente, VM, JIT, compilador nativo ni sistema de plugins.
 
-**Comprobaciones dentro de los casos existentes.** En A01 y A04 comparar la fuente con parches y la consolidada. En A11 distinguir huecos alcanzables de independientes. En A18 preparar la revisión que devuelve 10, confirmar el cambio a 24 y ejecutar ambas instantáneas por separado en ese orden. Esperar 10 y 24 sin repetir efectos. En A19 comprobar los límites con recursión y bucle. En B08 alternar entradas sobre la misma vista y comprobar que el resultado de la primera no contamina la segunda.
+**Comprobaciones dentro de los casos existentes.** En A01 y A04 comparar la fuente con parches y la consolidada. En A11 distinguir huecos alcanzables de independientes. En A18 preparar la revisión que devuelve 10, confirmar el cambio a 24 y ejecutar ambas instantáneas por separado en ese orden. Esperar 10 y 24 sin repetir efectos. En A19 comprobar los límites con recursión y bucle. En A24 y A25 distinguir un error local independiente de un conflicto monomorfo global. En B08 alternar entradas sobre la misma vista y comprobar que el resultado de la primera no contamina la segunda.
 
 ## 9. Motor de cambios y sesiones
 
@@ -481,7 +544,7 @@ Objetivo del primer completo: 1.000 tokens, repartidos orientativamente entre si
 
 **Texto inicial para el primer** — conservar el contenido operativo al compactarlo.
 
-> Escribe declaraciones en cualquier orden. Usa cuatro espacios. main() devuelve el resultado. Tipos Int, Bool, Str y listas T[]. Declara un registro con User(id:Int, active:Bool). Usa nombres claros y omite tipos deducibles. Una función breve se escribe double(x) = x * 2. Usa return en bloques. Las listas admiten .len, append, filter, map, sort y take. Ejemplo: users.filter(.active).map(.id).take(10).
+> Escribe declaraciones en cualquier orden. Usa cuatro espacios. main() devuelve el resultado. Tipos Int, Bool, Str y listas T[]. Declara un registro con User(id:Int, active:Bool). Usa nombres claros y omite tipos deducibles. Una función breve se escribe double(x) = x * 2. Usa return en bloques. Recorre una lista con for value in values. Las listas admiten .len, append, filter, map, sort, take, sum, any y all. Ejemplo: users.filter(.active).map(.score).sum(). min, max y abs operan sobre Int.
 >
 > Si falta una decisión, escribe ?nombre como sentencia y complétala con resolve nombre seguido de un bloque. Para arreglar una expresión rota consulta pending y usa resolve h1 = expresión. Para editar una definición previa escribe replace double.return = x * 3. Agrupa ediciones dependientes con begin y commit. Los cambios ambiguos se rechazan. Lee la firma antes que el cuerpo con context --level 1. Pide level 3 para el código íntegro. Usa --since solo si conservas la vista anterior. Ejecuta check antes de publicar.
 
@@ -540,12 +603,12 @@ La clave de vista incluye sesión, versión, raíz, nivel y filtros. Para una ra
 2. Mantener una implementación semántica compartida por archivo, sesión, CLI y JSON-RPC. Nunca localizar símbolos con sustituciones globales de texto. La ubicación textual sirve para explicar y editar, la identidad resuelta decide el destino.
 3. No exigir al LLM que escriba AST, IDs persistentes, tipos deducibles, efectos ni historial. Una acción corta y una salida compacta deben bastar cuando el destino es inequívoco.
 4. check, primer, graph, context, patch y export jamás ejecutan el programa. Las pruebas de aceptación se mantienen separadas del código productivo. No relajar un caso para maquillar el resultado.
-5. Cada hito entrega comandos reproducibles, pruebas ejecutadas, fallos conocidos y la próxima prueba pendiente. Si aparece una incompatibilidad conceptual, registrar el caso mínimo y preservar los trabajos independientes. No ampliar la gramática para resolver un único ejemplo.
+5. Cada hito entrega comandos reproducibles, pruebas ejecutadas, fallos conocidos y la próxima prueba pendiente. Si aparece una incompatibilidad conceptual, registrar el caso mínimo y preservar los trabajos independientes. No ampliar la gramática para resolver un único ejemplo. Un error en una función que main no alcanza no debe impedir ejecutar main.
 6. No afirmar ahorros comparando caracteres con tokens ni extrapolar desde un programa. Registrar modelo, tokenizador, versión del lenguaje, coste del primer, caché y reintentos. Un lote sin aciertos se informa como tal, sin dividir por cero.
 
 ## 12. Criterios de aceptación y cierre
 
-Cada caso y sus extensiones del §14.3 son obligatorios para cerrar v0.1. El primer hito funcional abarca los pasos 1–3 del §5 y solo exige A01–A03. A01–A19 se ejecutan sin proveedor de IA, red ni credenciales. A20 requiere un informe, que puede declarar pendiente la evaluación externa.
+Cada caso y sus extensiones del §14.3 son obligatorios para cerrar v0.1. El primer hito funcional abarca los pasos 1–3 del §5 y solo exige A01–A03. A01–A19 y A21–A28 se ejecutan sin proveedor de IA, red ni credenciales. A20 requiere un informe, que puede declarar pendiente la evaluación externa. El hito 4.5 exige A21–A28 y no adelanta el hito 5.
 
 | ID | Prueba | Resultado exigido |
 |---|---|---|
@@ -569,6 +632,14 @@ Cada caso y sus extensiones del §14.3 son obligatorios para cerrar v0.1. El pri
 | A18 | Comparar CLI, JSON-RPC, reconstrucción completa y análisis incremental | Mismo resultado semántico. Sin repetir efectos. |
 | A19 | Evaluar lista vacía sin tipo, índice inválido, división por cero y bucle infinito | Error concreto de tipo, rango, división o presupuesto. No inventar resultados. |
 | A20 | Comparar una tarea de creación, otra de edición y otra de navegación | Informe con costes completos y limitaciones. Si no hay acceso a modelos, marcar la comparación pendiente. |
+| A21 | Recorrer una lista con for, incluidos vacíos, anidados y return interno | Orden estable, cero vueltas si está vacía y el enlace no sale del bucle. |
+| A22 | min, max y abs con Int, Bool y aridad incorrecta | Resultados enteros. Bool y aridad inválida se rechazan. |
+| A23 | sum, any y all, también tras filter y map, y sobre listas vacías | 0, false y true en vacío. Encadenar users.filter(.active).map(.score).sum(). |
+| A24 | Función independiente con error de tipos | run de main funciona. check global falla. |
+| A25 | Llamador independiente que usa una función monomorfa con otro tipo | check detecta el conflicto. run de main devuelve el resultado de su cierre. |
+| A26 | Hueco dentro de for, resuelto después | El hueco se puede completar. main permanece visible. |
+| A27 | replace de un destino único dentro de for | Cambia solo esa llamada. Dos coincidencias se rechazan. |
+| A28 | Reasignar la lista de origen dentro de for | El recorrido conserva la lista evaluada al entrar. |
 
 ### Prueba inicial lista para copiar
 
@@ -730,7 +801,7 @@ El segundo conserva su propuesta, consulta el delta o una vista nueva, comprueba
 | B08 | A18 | El caso journeys devuelve [3,2] en CLI y RPC. Entrada incorrecta falla antes de ejecutar. Una segunda ejecución no hereda datos de la primera. Probar claves repetidas dentro de un objeto anidado por ambos transportes y verificar que run sin --json conserva la salida cruda. |
 | B09 | A20 | Dos cambios compatibles para Git pero incompatibles en unidades fallan en una prueba conjunta. Registrar el caso aunque aún no haya modelos disponibles. |
 
-Hitos 1–3 intactos. B01–B05 corresponden al hito 5 y su integración CLI al 6. B06–B08 corresponden al 6. B09 al 7. Comparar más adelante trabajo completado por unidad de tiempo, tokens de coordinación por tarea, conflictos por confirmación, intentos repetidos y regresiones tras integración frente a un agente.
+Hitos 1–4 y 4.5 intactos. B01–B05 corresponden al hito 5 y su integración CLI al 6. B06–B08 corresponden al 6. B09 al 7. Comparar más adelante trabajo completado por unidad de tiempo, tokens de coordinación por tarea, conflictos por confirmación, intentos repetidos y regresiones tras integración frente a un agente.
 
 **Ensayo aislado del protocolo.** En diez rondas de SQLite local con ocho procesos por carrera se reprodujeron B01 y B02 para una cabecera y recibos, ocho avances independientes por ronda, rollback simulado y rechazo de base antigua tras avanzar de nuevo. El ensayo no implementa el motor, no prueba fallos físicos, colisiones de Git ni tiempos de modelos. Repetir B01–B09 contra eve antes de declarar conformidad.
 

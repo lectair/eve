@@ -34,6 +34,7 @@ class Diagnostic:
     received: str | None = None
     incomplete: bool = False
     data: dict[str, Any] = field(default_factory=dict)
+    owner: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {

@@ -3,9 +3,9 @@
 eve is a programming language designed to maximize useful intelligence per token. The model writes forward, leaves decisions pending, and edits earlier code without repeating it. The host toolchain owns identities, revisions, inference, and execution.
 
 Authoritative specification: `docs/eve-spec-v0.1.md`  
-Expected revision: **v0.1 — Revision 5 — 23 December 2026**.
+Expected revision: **v0.1 — Revision 6 — 23 December 2026**.
 
-If that file is missing or not Revision 5, stop and report the blocker. Do not invent a replacement language.
+If that file is missing or not Revision 6, stop and report the blocker. Do not invent a replacement language.
 
 ## Non-negotiable constraints
 
@@ -13,19 +13,20 @@ If that file is missing or not Revision 5, stop and report the blocker. Do not i
 - Portable `.eve` files must execute without SQLite, an LLM, or network access.
 - Structural edits operate on resolved entities, never on global string replacement.
 - The interpreter consumes a validated snapshot. It does not reparse source, apply edits, write revisions, or call `eval`/`exec`.
-- `eve check` validates without executing. `eve run` uses the dedicated interpreter. `eve build` is reserved.
+- `eve check` validates the complete program without executing. `eve run` validates the reachable closure of the entry, then uses the dedicated interpreter. `eve build` is reserved.
 - Do not implement native compilation, bytecode, LLVM, Cranelift, WebAssembly, or a JIT in v0.1.
 - Do not add classes, inheritance, user methods, or interfaces unless the spec includes them.
 - Python is the implementation language. eve semantics must not silently inherit Python coercion.
 
 ## Current session boundary
 
-This repository currently implements **milestones 1–4**:
+This repository currently implements **milestones 1–4 and 4.5**:
 
 1. Lexer, grammar, parser, recoverable AST.
 2. Symbol resolution, `prepare`/`execute`, interpreter, `eve run` / `eve check`.
 3. Semantic graph, holes, `resolve`, `replace`, consolidation, and isolated snapshots.
 4. Type inference, records, collections, conditionals, loops, Fibonacci, and executable ranking.
+4.5. `for`/`in`, `min`/`max`/`abs`, `sum`/`any`/`all`, and reachable-only execution validation.
 
 Do not start milestone 5 until that work is explicitly requested. Milestone 5 adds transactions, `insert`, argument edits, `rename`, and persistence.
 
@@ -39,6 +40,7 @@ eve run examples/calculate.eve
 eve run examples/forward.eve
 eve run examples/fibonacci.eve
 eve run examples/ranking.eve
+eve run examples/streak.eve
 ```
 
 `eve run` prints only the JSON value of `main` on stdout. Diagnostics go to stderr.
@@ -49,7 +51,7 @@ eve run examples/ranking.eve
 - Package layout is `src/eve/`. Grammar lives in `src/eve/parser/eve.lark`.
 - Lark parses a pre-tokenized stream. Indentation, spans, and recovery live in the dedicated lexer.
 - Public execution boundary: `prepare(program, entry)` then `execute(executable, input, limits)`.
-- Type inference runs on the resolved revision before `prepare`. Do not re-infer inside `execute`.
+- Type inference runs on the resolved revision before `prepare`. `check` infers the whole program. `prepare` infers only the reachable closure. Do not re-infer inside `execute`.
 - Tests use temporary directories. Do not hardcode acceptance examples in production code.
 - Record significant interpretations in `docs/decisions/`.
 - Keep `docs/implementation-status.md` truthful.

@@ -66,6 +66,13 @@ def clone_stmt(stmt: ast.Stmt) -> ast.Stmt:
         )
     if isinstance(stmt, ast.While):
         return ast.While(span=stmt.span, condition=clone_expr(stmt.condition), body=clone_block(stmt.body))
+    if isinstance(stmt, ast.For):
+        return ast.For(
+            span=stmt.span,
+            name=stmt.name,
+            iterable=clone_expr(stmt.iterable),
+            body=clone_block(stmt.body),
+        )
     if isinstance(stmt, ast.ErrorRegion):
         return ast.ErrorRegion(
             span=stmt.span,

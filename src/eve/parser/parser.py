@@ -290,6 +290,9 @@ class AstBuilder(Transformer):
     def while_stmt(self, meta, items):  # noqa: ANN001
         return ast.While(span=self._span(meta), condition=items[1], body=items[2])
 
+    def for_stmt(self, meta, items):  # noqa: ANN001
+        return ast.For(span=self._span(meta), name=str(items[1]), iterable=items[3], body=items[4])
+
     def batch(self, meta, items):  # noqa: ANN001
         edits = [item for item in items if isinstance(item, ast.Node) and item.kind != "block"]
         edits = [item for item in items if getattr(item, "kind", None) in {

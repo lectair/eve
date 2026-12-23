@@ -23,12 +23,14 @@ stmt: assign
     | hole
     | if_stmt
     | while_stmt
+    | for_stmt
 
 assign: NAME EQ expr NL
 ret: RETURN expr NL
 hole: HOLE NAME NL
 if_stmt: IF expr block (ELSE block)?
 while_stmt: WHILE expr block
+for_stmt: FOR NAME IN expr block
 
 batch: BEGIN NL INDENT edit+ DEDENT COMMIT NL
 
@@ -79,6 +81,8 @@ RETURN: "return"
 IF: "if"
 ELSE: "else"
 WHILE: "while"
+FOR: "for"
+IN: "in"
 TRUE: "true"
 FALSE: "false"
 BEGIN: "begin"

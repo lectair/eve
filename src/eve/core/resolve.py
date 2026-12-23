@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from eve.ast import nodes as ast
 from eve.core.graph import SemanticGraph
 from eve.core.program import ResolvedFunction, ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic
 from eve.parser.parser import parse_source
+from eve.runtime.builtins import BUILTINS
 
 IMPLEMENTED_OPS = {"+", "-", "*", "//", "%", "==", "!=", "<", "<=", ">", ">="}
 
@@ -103,7 +106,11 @@ def resolve_module(module: ast.Module) -> ResolvedProgram:
 
     resolved: dict[str, ResolvedFunction] = {}
     for name, decl in functions.items():
+        before = len(diagnostics)
         resolved[name] = _resolve_function(decl, functions, records, diagnostics)
+        for index in range(before, len(diagnostics)):
+            if diagnostics[index].owner is None:
+                diagnostics[index] = replace(diagnostics[index], owner=name)
 
     return ResolvedProgram(
         module=module,
@@ -213,6 +220,23 @@ def _resolve_stmt(
             stmt.body.statements, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics
         )
         return nested_hole, set(locals_defined), False
+    if isinstance(stmt, ast.For):
+        _resolve_expr(stmt.iterable, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        if stmt.name in locals_defined:
+            diagnostics.append(
+                Diagnostic(
+                    code="E02",
+                    message=f"loop variable {stmt.name} shadows an existing local",
+                    span=stmt.span,
+                    target=stmt.name,
+                )
+            )
+        body_locals = set(locals_defined)
+        body_locals.add(stmt.name)
+        nested_hole, _body_defined, _body_returned = _resolve_block(
+            stmt.body.statements, decl, functions, records, body_locals, calls, unsupported, diagnostics
+        )
+        return nested_hole, set(locals_defined), False
     diagnostics.append(
         Diagnostic(code="E01", message=f"unknown statement {stmt.kind}", span=stmt.span)
     )
@@ -260,7 +284,7 @@ def _resolve_expr(
             expr.binding = "local"
             expr.resolved = expr.name
             return
-        if expr.name in functions:
+        if expr.name in functions or expr.name in BUILTINS:
             diagnostics.append(
                 Diagnostic(
                     code="E06",
@@ -300,7 +324,13 @@ def _resolve_expr(
                     )
                 )
         else:
-            if expr.callee not in functions:
+            if expr.callee in functions:
+                expr.resolved = expr.callee
+                calls.append(expr.callee)
+            elif expr.callee in BUILTINS:
+                expr.callee_kind = "builtin"
+                expr.resolved = expr.callee
+            else:
                 diagnostics.append(
                     Diagnostic(
                         code="E03",
@@ -309,9 +339,6 @@ def _resolve_expr(
                         target=expr.callee,
                     )
                 )
-                calls.append(expr.callee)
-            else:
-                expr.resolved = expr.callee
                 calls.append(expr.callee)
         for arg in expr.args:
             _resolve_expr(arg.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
