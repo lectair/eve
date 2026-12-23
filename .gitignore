@@ -1,0 +1,25 @@
+# Bytecode and packaging
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+
+# Test and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local eve sessions (milestone 5+)
+.eve/
+*.db
+*.db-journal
+
+# Editor
+.idea/
+.vscode/

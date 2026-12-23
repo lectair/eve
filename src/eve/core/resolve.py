@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+from eve.ast import nodes as ast
+from eve.core.program import ResolvedFunction, ResolvedProgram
+from eve.diagnostics.diagnostic import Diagnostic
+from eve.parser.parser import parse_source
+
+IMPLEMENTED_OPS = {"+", "-", "*", "//", "%", "==", "!=", "<", "<=", ">", ">="}
+
+
+def resolve_source(source: str, filename: str = "<memory>") -> ResolvedProgram:
+    return resolve_module(parse_source(source, filename=filename, complete=True))
+
+
+def resolve_module(module: ast.Module) -> ResolvedProgram:
+    diagnostics = list(module.diagnostics)
+    functions: dict[str, ast.FunctionDef] = {}
+    records: dict[str, ast.RecordDef] = {}
+
+    for item in module.items:
+        if isinstance(item, ast.ErrorRegion):
+            diagnostics.append(
+                Diagnostic(code="E01", message=item.message, span=item.span, incomplete=item.incomplete)
+            )
+            continue
+        if isinstance(item, ast.FunctionDef):
+            if item.name in functions:
+                diagnostics.append(
+                    Diagnostic(
+                        code="E02",
+                        message=f"duplicate function {item.name}",
+                        span=item.span,
+                        target=item.name,
+                    )
+                )
+            else:
+                functions[item.name] = item
+            continue
+        if isinstance(item, ast.RecordDef):
+            if item.name in records:
+                diagnostics.append(
+                    Diagnostic(
+                        code="E02",
+                        message=f"duplicate record {item.name}",
+                        span=item.span,
+                        target=item.name,
+                    )
+                )
+            else:
+                records[item.name] = item
+            continue
+        if isinstance(item, (ast.Replace, ast.Insert, ast.Resolve, ast.Extend, ast.Remove, ast.Rename, ast.Batch)):
+            diagnostics.append(
+                Diagnostic(
+                    code="E14",
+                    message="structural edits are parsed but not applied until milestone 3",
+                    span=item.span,
+                    target=getattr(item, "name", None) or getattr(getattr(item, "target", None), "function", None),
+                )
+            )
+
+    resolved: dict[str, ResolvedFunction] = {}
+    for name, decl in functions.items():
+        resolved[name] = _resolve_function(decl, functions, records, diagnostics)
+
+    return ResolvedProgram(
+        module=module,
+        functions=resolved,
+        records=records,
+        diagnostics=_dedupe(diagnostics),
+    )
+
+
+def _resolve_function(
+    decl: ast.FunctionDef,
+    functions: dict[str, ast.FunctionDef],
+    records: dict[str, ast.RecordDef],
+    diagnostics: list[Diagnostic],
+) -> ResolvedFunction:
+    params: list[str] = []
+    for param in decl.params:
+        if param.name in params:
+            diagnostics.append(
+                Diagnostic(
+                    code="E02",
+                    message=f"duplicate parameter {param.name}",
+                    span=param.span,
+                    target=f"{decl.name}.{param.name}",
+                )
+            )
+        params.append(param.name)
+
+    calls: list[str] = []
+    unsupported: list[str] = []
+    has_hole = False
+    locals_defined: set[str] = set(params)
+
+    for stmt in decl.body.statements:
+        has_hole = _resolve_stmt(
+            stmt,
+            decl,
+            functions,
+            records,
+            locals_defined,
+            calls,
+            unsupported,
+            diagnostics,
+        ) or has_hole
+
+    return ResolvedFunction(
+        name=decl.name,
+        decl=decl,
+        param_names=tuple(params),
+        calls=tuple(calls),
+        has_hole=has_hole,
+        unsupported=tuple(unsupported),
+    )
+
+
+def _resolve_stmt(
+    stmt: ast.Stmt,
+    decl: ast.FunctionDef,
+    functions: dict[str, ast.FunctionDef],
+    records: dict[str, ast.RecordDef],
+    locals_defined: set[str],
+    calls: list[str],
+    unsupported: list[str],
+    diagnostics: list[Diagnostic],
+) -> bool:
+    if isinstance(stmt, ast.ErrorRegion):
+        diagnostics.append(Diagnostic(code="E01", message=stmt.message, span=stmt.span))
+        return False
+    if isinstance(stmt, ast.Hole):
+        return True
+    if isinstance(stmt, ast.Return):
+        _resolve_expr(stmt.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        return False
+    if isinstance(stmt, ast.Assign):
+        _resolve_expr(stmt.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        locals_defined.add(stmt.name)
+        return False
+    if isinstance(stmt, ast.If):
+        unsupported.append("if")
+        _resolve_expr(stmt.condition, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        nested_hole = False
+        for inner in stmt.then_block.statements:
+            nested_hole = _resolve_stmt(inner, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics) or nested_hole
+        if stmt.else_block is not None:
+            for inner in stmt.else_block.statements:
+                nested_hole = _resolve_stmt(inner, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics) or nested_hole
+        return nested_hole
+    if isinstance(stmt, ast.While):
+        unsupported.append("while")
+        _resolve_expr(stmt.condition, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        nested_hole = False
+        for inner in stmt.body.statements:
+            nested_hole = _resolve_stmt(inner, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics) or nested_hole
+        return nested_hole
+    diagnostics.append(
+        Diagnostic(code="E01", message=f"unknown statement {stmt.kind}", span=stmt.span)
+    )
+    return False
+
+
+def _resolve_expr(
+    expr: ast.Expr,
+    decl: ast.FunctionDef,
+    functions: dict[str, ast.FunctionDef],
+    records: dict[str, ast.RecordDef],
+    locals_defined: set[str],
+    calls: list[str],
+    unsupported: list[str],
+    diagnostics: list[Diagnostic],
+) -> None:
+    if isinstance(expr, (ast.IntLit, ast.BoolLit, ast.StrLit)):
+        return
+    if isinstance(expr, ast.Name):
+        if expr.name in locals_defined:
+            expr.binding = "local"
+            expr.resolved = expr.name
+            return
+        if expr.name in functions:
+            diagnostics.append(
+                Diagnostic(
+                    code="E06",
+                    message=f"function {expr.name} cannot be used as a value",
+                    span=expr.span,
+                    target=expr.name,
+                )
+            )
+            return
+        diagnostics.append(
+            Diagnostic(
+                code="E03",
+                message=f"undefined name {expr.name}",
+                span=expr.span,
+                target=expr.name,
+            )
+        )
+        return
+    if isinstance(expr, ast.Unary):
+        _resolve_expr(expr.operand, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        return
+    if isinstance(expr, ast.Binary):
+        if expr.op not in IMPLEMENTED_OPS:
+            unsupported.append(expr.op)
+        _resolve_expr(expr.left, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        _resolve_expr(expr.right, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        return
+    if isinstance(expr, ast.Call):
+        if expr.callee_kind == "record":
+            unsupported.append("record")
+            if expr.callee not in records:
+                diagnostics.append(
+                    Diagnostic(
+                        code="E03",
+                        message=f"undefined record {expr.callee}",
+                        span=expr.span,
+                        target=expr.callee,
+                    )
+                )
+        else:
+            if expr.callee not in functions:
+                diagnostics.append(
+                    Diagnostic(
+                        code="E03",
+                        message=f"undefined function {expr.callee}",
+                        span=expr.span,
+                        target=expr.callee,
+                    )
+                )
+            else:
+                expr.resolved = expr.callee
+                calls.append(expr.callee)
+                expected = len(functions[expr.callee].params)
+                if len(expr.args) != expected:
+                    diagnostics.append(
+                        Diagnostic(
+                            code="E05",
+                            message=f"{expr.callee} expects {expected} arguments, got {len(expr.args)}",
+                            span=expr.span,
+                            target=expr.callee,
+                            expected=str(expected),
+                            received=str(len(expr.args)),
+                        )
+                    )
+        for arg in expr.args:
+            if arg.name is not None:
+                unsupported.append("named_args")
+            _resolve_expr(arg.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        return
+    if isinstance(expr, ast.ImplicitField):
+        unsupported.append("implicit_field")
+        return
+    if isinstance(expr, ast.ListLit):
+        unsupported.append("list")
+        for element in expr.elements:
+            _resolve_expr(element, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        return
+    if isinstance(expr, ast.MethodCall):
+        unsupported.append("method")
+        _resolve_expr(expr.receiver, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        if expr.args:
+            for arg in expr.args:
+                _resolve_expr(arg.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        return
+    if isinstance(expr, ast.Index):
+        unsupported.append("index")
+        _resolve_expr(expr.receiver, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        _resolve_expr(expr.index, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
+        return
+    diagnostics.append(
+        Diagnostic(code="E01", message=f"unknown expression {expr.kind}", span=expr.span)
+    )
+
+
+def _dedupe(diagnostics: list[Diagnostic]) -> list[Diagnostic]:
+    seen: set[tuple] = set()
+    unique: list[Diagnostic] = []
+    for diagnostic in diagnostics:
+        key = (
+            diagnostic.code,
+            diagnostic.message,
+            None if diagnostic.span is None else (diagnostic.span.start_offset, diagnostic.span.end_offset),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(diagnostic)
+    return unique

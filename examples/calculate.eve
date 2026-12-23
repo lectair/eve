@@ -1,0 +1,5 @@
+fn main()
+    return calculate(6, 4)
+
+fn calculate(a, b)
+    return a * b

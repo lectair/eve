@@ -1,0 +1,10 @@
+fn main()
+    return calculate(6, 4)
+
+fn calculate(a, b)
+    ?formula
+
+resolve formula
+    return a + b
+
+replace calculate.return = a * b

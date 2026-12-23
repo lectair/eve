@@ -1,0 +1,120 @@
+start: item*
+
+item: fn_def
+    | compact_fn
+    | record_def
+    | edit
+    | batch
+
+fn_def: FN NAME params block
+compact_fn: NAME params EQ expr NL
+record_def: TYPE LPAR field (COMMA field)* RPAR NL
+
+field: NAME COLON type
+type: TYPE (LSQB RSQB)*
+
+params: LPAR (param (COMMA param)*)? RPAR
+param: NAME (COLON type)?
+
+block: NL INDENT stmt+ DEDENT
+
+stmt: assign
+    | ret
+    | hole
+    | if_stmt
+    | while_stmt
+
+assign: NAME EQ expr NL
+ret: RETURN expr NL
+hole: HOLE NAME NL
+if_stmt: IF expr block (ELSE block)?
+while_stmt: WHILE expr block
+
+batch: BEGIN NL INDENT edit+ DEDENT COMMIT NL
+
+edit: replace_edit
+    | insert_edit
+    | resolve_edit
+    | extend_edit
+    | remove_edit
+    | rename_edit
+
+replace_edit: REPLACE target EQ expr NL
+insert_edit: INSERT NAME DOT NAME LPAR NAME RPAR block
+resolve_edit: RESOLVE NAME (block | EQ expr NL)
+extend_edit: EXTEND TYPE field NL
+remove_edit: REMOVE TYPE DOT NAME NL
+rename_edit: RENAME TYPE DOT NAME ARROW NAME NL
+
+target: NAME DOT NAME (DOT NAME (LSQB INT RSQB | DOT NAME))?
+
+expr: sum (comp_op sum)?
+?comp_op: EQEQ | NEQ | LT | LE | GT | GE
+
+sum: product ((PLUS | MINUS) product)*
+product: unary ((STAR | DDSLASH | PERCENT) unary)*
+unary: MINUS unary
+     | postfix
+
+postfix: primary trailer*
+trailer: DOT NAME args?
+       | LSQB expr RSQB
+
+primary: INT
+       | STRING
+       | TRUE
+       | FALSE
+       | NAME args?
+       | TYPE args
+       | LPAR expr RPAR
+       | list_lit
+       | DOT NAME
+
+list_lit: LSQB (expr (COMMA expr)*)? RSQB
+args: LPAR (arg (COMMA arg)*)? RPAR
+arg: (NAME COLON)? expr
+
+FN: "fn"
+RETURN: "return"
+IF: "if"
+ELSE: "else"
+WHILE: "while"
+TRUE: "true"
+FALSE: "false"
+BEGIN: "begin"
+COMMIT: "commit"
+REPLACE: "replace"
+INSERT: "insert"
+RESOLVE: "resolve"
+EXTEND: "extend"
+REMOVE: "remove"
+RENAME: "rename"
+
+NAME: /[a-z_][A-Za-z_0-9]*/
+TYPE: /[A-Z][A-Za-z_0-9]*/
+INT: /[0-9]+/
+STRING: /\"([^\"\\\\]|\\\\.)*\"/
+HOLE: "?"
+ARROW: "->"
+EQEQ: "=="
+NEQ: "!="
+LE: "<="
+GE: ">="
+EQ: "="
+LT: "<"
+GT: ">"
+PLUS: "+"
+MINUS: "-"
+STAR: "*"
+DDSLASH: "//"
+PERCENT: "%"
+LPAR: "("
+RPAR: ")"
+LSQB: "["
+RSQB: "]"
+COMMA: ","
+COLON: ":"
+DOT: "."
+NL: /\n/
+INDENT: "<INDENT>"
+DEDENT: "<DEDENT>"

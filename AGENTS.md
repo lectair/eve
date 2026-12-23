@@ -1,0 +1,56 @@
+# eve engineering guide
+
+eve is a programming language designed to maximize useful intelligence per token. The model writes forward, leaves decisions pending, and edits earlier code without repeating it. The host toolchain owns identities, revisions, inference, and execution.
+
+Authoritative specification: `docs/eve-spec-v0.1.md`  
+Expected revision: **v0.1 — Revision 5 — 23 December 2026**.
+
+If that file is missing or not Revision 5, stop and report the blocker. Do not invent a replacement language.
+
+## Non-negotiable constraints
+
+- Keep Write, Core, and Read as distinct representations.
+- Portable `.eve` files must execute without SQLite, an LLM, or network access.
+- Structural edits operate on resolved entities, never on global string replacement.
+- The interpreter consumes a validated snapshot. It does not reparse source, apply edits, write revisions, or call `eval`/`exec`.
+- `eve check` validates without executing. `eve run` uses the dedicated interpreter. `eve build` is reserved.
+- Do not implement native compilation, bytecode, LLVM, Cranelift, WebAssembly, or a JIT in v0.1.
+- Do not add classes, inheritance, user methods, or interfaces unless the spec includes them.
+- Python is the implementation language. eve semantics must not silently inherit Python coercion.
+
+## Current session boundary
+
+This repository currently implements **milestones 1 and 2 only**:
+
+1. Lexer, grammar, parser, recoverable AST.
+2. Symbol resolution, `prepare`/`execute`, interpreter, `eve run` / `eve check`.
+
+Do not start milestone 3 until that work is explicitly requested. Milestone 3 is the semantic graph and retroactive editing (`?hole`, `resolve`, `replace`).
+
+## Install and test
+
+```sh
+python -m pip install -e ".[dev]"
+python -m pytest
+eve check examples/calculate.eve
+eve run examples/calculate.eve
+```
+
+`eve run` prints only the JSON value of `main` on stdout. Diagnostics go to stderr.
+
+## Implementation conventions
+
+- Source, comments, and technical docs are English. Preserve the Spanish specification as written.
+- Package layout is `src/eve/`. Grammar lives in `src/eve/parser/eve.lark`.
+- Lark parses a pre-tokenized stream. Indentation, spans, and recovery live in the dedicated lexer.
+- Public execution boundary: `prepare(program, entry)` then `execute(executable, input, limits)`.
+- Tests use temporary directories. Do not hardcode acceptance examples in production code.
+- Record significant interpretations in `docs/decisions/`.
+- Keep `docs/implementation-status.md` truthful.
+
+## Resume after context loss
+
+1. Read this file, `docs/implementation-status.md`, and `docs/architecture.md`.
+2. Confirm the spec revision.
+3. Run `python -m pytest`.
+4. Continue from the next action recorded in the status document.
