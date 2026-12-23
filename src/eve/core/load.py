@@ -8,6 +8,7 @@ from eve.core.resolve import resolve_graph
 from eve.diagnostics.diagnostic import Diagnostic
 from eve.operations.apply import apply_edit, register_function
 from eve.parser.parser import parse_source
+from eve.types.infer import infer_program
 
 
 def load_source(source: str, filename: str = "<memory>") -> ResolvedProgram:
@@ -47,7 +48,7 @@ def load_source(source: str, filename: str = "<memory>") -> ResolvedProgram:
                 edit_failed = True
 
     program = resolve_graph(graph, module, diagnostics)
-    return program
+    return infer_program(program)
 
 
 def apply_source(program: ResolvedProgram, text: str, filename: str = "<edit>") -> ResolvedProgram:
@@ -69,7 +70,7 @@ def apply_source(program: ResolvedProgram, text: str, filename: str = "<edit>") 
                 )
             )
     if diagnostics:
-        failed = resolve_graph(program.graph, program.module, list(program.diagnostics) + diagnostics)
+        failed = infer_program(resolve_graph(program.graph, program.module, list(program.diagnostics) + diagnostics))
         failed.revision = program.revision
         return failed
-    return resolve_graph(graph, program.module, [])
+    return infer_program(resolve_graph(graph, program.module, []))

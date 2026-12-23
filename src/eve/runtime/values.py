@@ -22,12 +22,41 @@ class StrValue:
     type_name: str = "Str"
 
 
-Value = IntValue | BoolValue | StrValue
+@dataclass(frozen=True)
+class ListValue:
+    items: tuple[Value, ...]
+    type_name: str = "List"
+
+
+@dataclass(frozen=True)
+class RecordValue:
+    name: str
+    fields: tuple[tuple[str, Value], ...]
+    type_name: str = "Record"
+
+    def get(self, field: str) -> Value | None:
+        for key, value in self.fields:
+            if key == field:
+                return value
+        return None
+
+
+Value = IntValue | BoolValue | StrValue | ListValue | RecordValue
 
 
 def type_name(value: Value) -> str:
+    if isinstance(value, ListValue):
+        if not value.items:
+            return "List"
+        return f"{type_name(value.items[0])}[]"
+    if isinstance(value, RecordValue):
+        return value.name
     return value.type_name
 
 
 def to_json(value: Value) -> Any:
+    if isinstance(value, ListValue):
+        return [to_json(item) for item in value.items]
+    if isinstance(value, RecordValue):
+        return {name: to_json(item) for name, item in value.fields}
     return value.value

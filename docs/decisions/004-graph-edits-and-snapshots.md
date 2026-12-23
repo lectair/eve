@@ -8,7 +8,7 @@ Milestone 3 must apply `resolve` and `replace` to semantic entities, keep identi
 
 Load a file by registering declarations in source order and applying edits immediately against entities already declared. Store the current program in a semantic graph. Clone function bodies when preparing an executable snapshot. In-memory edits copy the graph before mutation.
 
-`resolve hole = expr` completes a statement hole with `return expr`. Block `resolve` splices the replacement statements.
+`resolve hole` with a statement block splices those statements in place of the hole. `resolve hole = expr` is rejected for a block hole; that form is reserved for automatic expression holes. Nested holes inside `if` or `while` are replaced in the owning function body. `replace f.method` keeps the receiver and substitutes the method name and arguments.
 
 ## Alternatives considered
 

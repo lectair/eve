@@ -64,22 +64,16 @@ def _apply_resolve(graph: SemanticGraph, edit: ast.Resolve) -> list[Diagnostic]:
         ]
     hole = matches[0]
     function = graph.functions[hole.owner]
-    statements = function.decl.body.statements
-    index = next((i for i, stmt in enumerate(statements) if isinstance(stmt, ast.Hole) and stmt.name == edit.name), None)
-    if index is None:
+    if edit.value is not None:
         return [
             Diagnostic(
-                code="E15",
-                message=f"hole {edit.name} is no longer present",
+                code="E19",
+                message=f"block hole {edit.name} must be resolved with a statement block",
                 span=edit.span,
                 target=edit.name,
             )
         ]
-    if edit.body is not None:
-        replacement = [clone_stmt(stmt) for stmt in edit.body.statements]
-    elif edit.value is not None:
-        replacement = [ast.Return(span=edit.span, value=clone_expr(edit.value))]
-    else:
+    if edit.body is None:
         return [
             Diagnostic(
                 code="E15",
@@ -88,9 +82,20 @@ def _apply_resolve(graph: SemanticGraph, edit: ast.Resolve) -> list[Diagnostic]:
                 target=edit.name,
             )
         ]
-    function.decl.body.statements[index : index + 1] = replacement
+    replacement = [clone_stmt(stmt) for stmt in edit.body.statements]
+    if not _replace_hole(function.decl.body.statements, edit.name, replacement):
+        return [
+            Diagnostic(
+                code="E15",
+                message=f"hole {edit.name} is no longer present",
+                span=edit.span,
+                target=edit.name,
+            )
+        ]
     hole.resolved = True
     function.hole_ids.pop(edit.name, None)
+    for stmt in replacement:
+        _register_holes(graph, function, stmt)
     graph.revision += 1
     return []
 
@@ -137,36 +142,51 @@ def _apply_replace(graph: SemanticGraph, edit: ast.Replace) -> list[Diagnostic]:
         return []
 
     calls = _collect_calls(function.decl, target.selector)
-    if len(calls) != 1:
+    methods = _collect_methods(function.decl, target.selector)
+    matches = len(calls) + len(methods)
+    if matches != 1:
         return [
             Diagnostic(
-                code="E17" if calls else "E16",
+                code="E17" if matches else "E16",
                 message=(
                     f"{target.function}.{target.selector} is ambiguous"
-                    if calls
+                    if matches
                     else f"no unique {target.selector} in {target.function}"
                 ),
                 span=edit.span,
                 target=f"{target.function}.{target.selector}",
-                data={"count": len(calls)},
+                data={"count": matches},
             )
         ]
-    if not isinstance(edit.value, ast.Call):
-        return [
-            Diagnostic(
-                code="E16",
-                message="replacing a call requires a call expression",
-                span=edit.span,
-                target=f"{target.function}.{target.selector}",
-            )
-        ]
-    current = calls[0]
     replacement = clone_expr(edit.value)
-    assert isinstance(replacement, ast.Call)
-    current.callee = replacement.callee
-    current.args = replacement.args
-    current.callee_kind = replacement.callee_kind
-    current.resolved = None
+    if calls:
+        if not isinstance(replacement, ast.Call):
+            return [
+                Diagnostic(
+                    code="E16",
+                    message="replacing a call requires a call expression",
+                    span=edit.span,
+                    target=f"{target.function}.{target.selector}",
+                )
+            ]
+        current = calls[0]
+        current.callee = replacement.callee
+        current.args = replacement.args
+        current.callee_kind = replacement.callee_kind
+        current.resolved = None
+    else:
+        if not isinstance(replacement, ast.Call):
+            return [
+                Diagnostic(
+                    code="E16",
+                    message="replacing a method requires a call expression",
+                    span=edit.span,
+                    target=f"{target.function}.{target.selector}",
+                )
+            ]
+        current = methods[0]
+        current.name = replacement.callee
+        current.args = replacement.args
     graph.revision += 1
     return []
 
@@ -249,6 +269,71 @@ def _walk_returns(statements: list[ast.Stmt], found: list[ast.Return]) -> None:
                 _walk_returns(stmt.else_block.statements, found)
         elif isinstance(stmt, ast.While):
             _walk_returns(stmt.body.statements, found)
+
+
+def _replace_hole(statements: list[ast.Stmt], name: str, replacement: list[ast.Stmt]) -> bool:
+    for index, stmt in enumerate(statements):
+        if isinstance(stmt, ast.Hole) and stmt.name == name:
+            statements[index : index + 1] = replacement
+            return True
+        if isinstance(stmt, ast.If):
+            if _replace_hole(stmt.then_block.statements, name, replacement):
+                return True
+            if stmt.else_block is not None and _replace_hole(stmt.else_block.statements, name, replacement):
+                return True
+        if isinstance(stmt, ast.While) and _replace_hole(stmt.body.statements, name, replacement):
+            return True
+    return False
+
+
+def _collect_methods(fn: ast.FunctionDef, name: str) -> list[ast.MethodCall]:
+    found: list[ast.MethodCall] = []
+    for stmt in fn.body.statements:
+        _walk_methods_stmt(stmt, name, found)
+    return found
+
+
+def _walk_methods_stmt(stmt: ast.Stmt, name: str, found: list[ast.MethodCall]) -> None:
+    if isinstance(stmt, ast.Assign):
+        _walk_methods_expr(stmt.value, name, found)
+    elif isinstance(stmt, ast.Return):
+        _walk_methods_expr(stmt.value, name, found)
+    elif isinstance(stmt, ast.If):
+        _walk_methods_expr(stmt.condition, name, found)
+        for inner in stmt.then_block.statements:
+            _walk_methods_stmt(inner, name, found)
+        if stmt.else_block is not None:
+            for inner in stmt.else_block.statements:
+                _walk_methods_stmt(inner, name, found)
+    elif isinstance(stmt, ast.While):
+        _walk_methods_expr(stmt.condition, name, found)
+        for inner in stmt.body.statements:
+            _walk_methods_stmt(inner, name, found)
+
+
+def _walk_methods_expr(expr: ast.Expr, name: str, found: list[ast.MethodCall]) -> None:
+    if isinstance(expr, ast.MethodCall):
+        if expr.name == name and expr.args is not None:
+            found.append(expr)
+        _walk_methods_expr(expr.receiver, name, found)
+        if expr.args:
+            for arg in expr.args:
+                _walk_methods_expr(arg.value, name, found)
+        return
+    if isinstance(expr, ast.Unary):
+        _walk_methods_expr(expr.operand, name, found)
+    elif isinstance(expr, ast.Binary):
+        _walk_methods_expr(expr.left, name, found)
+        _walk_methods_expr(expr.right, name, found)
+    elif isinstance(expr, ast.Call):
+        for arg in expr.args:
+            _walk_methods_expr(arg.value, name, found)
+    elif isinstance(expr, ast.Index):
+        _walk_methods_expr(expr.receiver, name, found)
+        _walk_methods_expr(expr.index, name, found)
+    elif isinstance(expr, ast.ListLit):
+        for item in expr.elements:
+            _walk_methods_expr(item, name, found)
 
 
 def _collect_calls(fn: ast.FunctionDef, name: str) -> list[ast.Call]:

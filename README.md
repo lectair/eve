@@ -18,6 +18,8 @@ python -m pip install -e ".[dev]"
 eve check examples/calculate.eve
 eve run examples/calculate.eve
 eve run examples/forward.eve
+eve run examples/fibonacci.eve
+eve run examples/ranking.eve
 ```
 
 `eve run` prints the JSON value of `main` on stdout. Diagnostics go to stderr.

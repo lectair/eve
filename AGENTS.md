@@ -20,13 +20,14 @@ If that file is missing or not Revision 5, stop and report the blocker. Do not i
 
 ## Current session boundary
 
-This repository currently implements **milestones 1–3**:
+This repository currently implements **milestones 1–4**:
 
 1. Lexer, grammar, parser, recoverable AST.
 2. Symbol resolution, `prepare`/`execute`, interpreter, `eve run` / `eve check`.
 3. Semantic graph, holes, `resolve`, `replace`, consolidation, and isolated snapshots.
+4. Type inference, records, collections, conditionals, loops, Fibonacci, and executable ranking.
 
-Do not start milestone 4 until that work is explicitly requested. Milestone 4 adds types, records, collections, and control flow.
+Do not start milestone 5 until that work is explicitly requested. Milestone 5 adds transactions, `insert`, argument edits, `rename`, and persistence.
 
 ## Install and test
 
@@ -36,6 +37,8 @@ python -m pytest
 eve check examples/calculate.eve
 eve run examples/calculate.eve
 eve run examples/forward.eve
+eve run examples/fibonacci.eve
+eve run examples/ranking.eve
 ```
 
 `eve run` prints only the JSON value of `main` on stdout. Diagnostics go to stderr.
@@ -46,6 +49,7 @@ eve run examples/forward.eve
 - Package layout is `src/eve/`. Grammar lives in `src/eve/parser/eve.lark`.
 - Lark parses a pre-tokenized stream. Indentation, spans, and recovery live in the dedicated lexer.
 - Public execution boundary: `prepare(program, entry)` then `execute(executable, input, limits)`.
+- Type inference runs on the resolved revision before `prepare`. Do not re-infer inside `execute`.
 - Tests use temporary directories. Do not hardcode acceptance examples in production code.
 - Record significant interpretations in `docs/decisions/`.
 - Keep `docs/implementation-status.md` truthful.

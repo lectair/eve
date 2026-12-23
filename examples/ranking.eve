@@ -1,0 +1,11 @@
+fn main()
+    return ranking([
+        User(id: 1, name: "ada", score: 5, active: true),
+        User(id: 2, name: "bea", score: 9, active: true),
+        User(id: 3, name: "cid", score: 12, active: false)
+    ])
+
+fn ranking(users:User[])
+    return users.filter(.active).sort(.score, desc).take(10)
+
+User(id:Int, name:Str, score:Int, active:Bool)

@@ -145,6 +145,78 @@ def test_failed_apply_preserves_previous_revision():
     assert execute(still.executable).value == 10
 
 
+def test_block_hole_rejects_expression_resolve():
+    source = """\
+fn main()
+    return calculate(6, 4)
+
+fn calculate(a, b)
+    ?formula
+
+resolve formula = a + b
+"""
+    result = run_source(source, filename="expr-hole.eve")
+    assert not result.ok
+    assert any(d.code == "E19" for d in result.diagnostics)
+
+
+def test_nested_hole_can_be_resolved():
+    source = """\
+fn main()
+    return pick(true)
+
+fn pick(flag)
+    if flag
+        ?branch
+    return 0
+
+resolve branch
+    return 1
+"""
+    loaded = load_source(source, filename="nested-hole.eve")
+    assert not any(d.code == "E15" for d in loaded.diagnostics)
+    assert loaded.functions["pick"].has_hole is False
+    ran = run_source(source, filename="nested-hole.eve")
+    assert ran.ok, ran.diagnostics
+    assert ran.value == 1
+
+
+def test_in_memory_replace_preserves_function_identity():
+    loaded = load_source(RESOLVED, filename="id-mem.eve")
+    updated = loaded.apply_source("replace calculate.return = a * b\n")
+    assert loaded.graph.functions["calculate"].symbol_id == updated.graph.functions["calculate"].symbol_id
+
+
+def test_invalid_edit_is_not_treated_as_an_independent_hole():
+    source = """\
+fn main()
+    return 4
+
+fn pending()
+    ?later
+
+resolve missing
+    return 1
+"""
+    ran = run_source(source, filename="mixed.eve")
+    checked = check_source(source, filename="mixed.eve")
+    assert not ran.ok
+    assert not checked.ok
+    assert any(d.code == "E15" for d in ran.diagnostics)
+    hole_only = """\
+fn main()
+    return 4
+
+fn pending()
+    ?later
+"""
+    ran_hole = run_source(hole_only, filename="hole-only.eve")
+    checked_hole = check_source(hole_only, filename="hole-only.eve")
+    assert ran_hole.ok and ran_hole.value == 4
+    assert not checked_hole.ok
+    assert any(d.code == "E11" for d in checked_hole.diagnostics)
+
+
 def test_five_stages_of_first_example():
     stage_main = "fn main()\n    return calculate(6, 4)\n"
     stage_hole = stage_main + "\nfn calculate(a, b)\n    ?formula\n"

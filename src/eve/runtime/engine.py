@@ -8,7 +8,16 @@ from eve.ast import nodes as ast
 from eve.ast.clone import clone_function
 from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic, Span
-from eve.runtime.values import BoolValue, IntValue, StrValue, Value, to_json, type_name
+from eve.runtime.values import (
+    BoolValue,
+    IntValue,
+    ListValue,
+    RecordValue,
+    StrValue,
+    Value,
+    to_json,
+    type_name,
+)
 
 
 @dataclass(frozen=True)
@@ -259,7 +268,15 @@ class _State:
         return result
 
     def _exec_block(self, function: ast.FunctionDef, frame: dict[str, Value]) -> Value | None:
-        for stmt in function.body.statements:
+        return self._exec_statements(function, frame, function.body.statements)
+
+    def _exec_statements(
+        self,
+        function: ast.FunctionDef,
+        frame: dict[str, Value],
+        statements: list[ast.Stmt],
+    ) -> Value | None:
+        for stmt in statements:
             self.step(stmt.span)
             if isinstance(stmt, ast.Assign):
                 frame[stmt.name] = self._eval(stmt.value, function, frame)
@@ -275,6 +292,45 @@ class _State:
                         target=f"{function.name}.{stmt.name}",
                     )
                 )
+            if isinstance(stmt, ast.If):
+                condition = self._eval(stmt.condition, function, frame)
+                if not isinstance(condition, BoolValue):
+                    raise RuntimeFailure(
+                        Diagnostic(
+                            code="E12",
+                            message="if condition must be Bool",
+                            span=stmt.condition.span,
+                            expected="Bool",
+                            received=type_name(condition),
+                        )
+                    )
+                branch = stmt.then_block if condition.value else stmt.else_block
+                if branch is None:
+                    continue
+                result = self._exec_statements(function, frame, branch.statements)
+                if result is not None:
+                    return result
+                continue
+            if isinstance(stmt, ast.While):
+                while True:
+                    self.step(stmt.span)
+                    condition = self._eval(stmt.condition, function, frame)
+                    if not isinstance(condition, BoolValue):
+                        raise RuntimeFailure(
+                            Diagnostic(
+                                code="E12",
+                                message="while condition must be Bool",
+                                span=stmt.condition.span,
+                                expected="Bool",
+                                received=type_name(condition),
+                            )
+                        )
+                    if not condition.value:
+                        break
+                    result = self._exec_statements(function, frame, stmt.body.statements)
+                    if result is not None:
+                        return result
+                continue
             raise RuntimeFailure(
                 Diagnostic(
                     code="U01",
@@ -285,7 +341,13 @@ class _State:
             )
         return None
 
-    def _eval(self, expr: ast.Expr, function: ast.FunctionDef, frame: dict[str, Value]) -> Value:
+    def _eval(
+        self,
+        expr: ast.Expr,
+        function: ast.FunctionDef,
+        frame: dict[str, Value],
+        implicit: Value | None = None,
+    ) -> Value:
         self.step(expr.span)
         if isinstance(expr, ast.IntLit):
             return IntValue(expr.value)
@@ -304,8 +366,18 @@ class _State:
                     )
                 )
             return frame[expr.name]
+        if isinstance(expr, ast.ImplicitField):
+            if implicit is None:
+                raise RuntimeFailure(
+                    Diagnostic(
+                        code="E27",
+                        message=f"implicit field .{expr.name} requires filter, map, or sort",
+                        span=expr.span,
+                    )
+                )
+            return _read_field(implicit, expr.name, expr.span)
         if isinstance(expr, ast.Unary):
-            operand = self._eval(expr.operand, function, frame)
+            operand = self._eval(expr.operand, function, frame, implicit)
             if not isinstance(operand, IntValue):
                 raise RuntimeFailure(
                     Diagnostic(
@@ -318,22 +390,19 @@ class _State:
                 )
             return IntValue(-operand.value)
         if isinstance(expr, ast.Binary):
-            left = self._eval(expr.left, function, frame)
-            right = self._eval(expr.right, function, frame)
+            left = self._eval(expr.left, function, frame, implicit)
+            right = self._eval(expr.right, function, frame, implicit)
             return _binary(expr.op, left, right, expr.span)
+        if isinstance(expr, ast.ListLit):
+            return ListValue(tuple(self._eval(item, function, frame, implicit) for item in expr.elements))
+        if isinstance(expr, ast.Index):
+            receiver = self._eval(expr.receiver, function, frame, implicit)
+            index = self._eval(expr.index, function, frame, implicit)
+            return _index(receiver, index, expr.span)
         if isinstance(expr, ast.Call):
-            args = [self._eval(arg.value, function, frame) for arg in expr.args]
-            callee = expr.resolved or expr.callee
-            if callee not in self.executable.functions:
-                raise RuntimeFailure(
-                    Diagnostic(
-                        code="E03",
-                        message=f"undefined function {expr.callee}",
-                        span=expr.span,
-                        target=expr.callee,
-                    )
-                )
-            return self.call(callee, args, expr.span)
+            return self._eval_call(expr, function, frame, implicit)
+        if isinstance(expr, ast.MethodCall):
+            return self._eval_method(expr, function, frame, implicit)
         raise RuntimeFailure(
             Diagnostic(
                 code="U01",
@@ -341,6 +410,92 @@ class _State:
                 span=expr.span,
                 target=function.name,
             )
+        )
+
+    def _eval_call(
+        self,
+        expr: ast.Call,
+        function: ast.FunctionDef,
+        frame: dict[str, Value],
+        implicit: Value | None,
+    ) -> Value:
+        evaluated = [(arg, self._eval(arg.value, function, frame, implicit)) for arg in expr.args]
+        if expr.callee_kind == "record":
+            record = self.executable.program.records.get(expr.callee)
+            if record is None:
+                raise RuntimeFailure(
+                    Diagnostic(code="E03", message=f"undefined record {expr.callee}", span=expr.span, target=expr.callee)
+                )
+            names = [field.name for field in record.fields]
+            bound = _bind_evaluated(expr.callee, names, evaluated, expr.span)
+            return RecordValue(expr.callee, tuple((name, bound[name]) for name in names))
+        callee = expr.resolved or expr.callee
+        if callee not in self.executable.functions:
+            raise RuntimeFailure(
+                Diagnostic(code="E03", message=f"undefined function {expr.callee}", span=expr.span, target=expr.callee)
+            )
+        names = [param.name for param in self.executable.functions[callee].params]
+        bound = _bind_evaluated(callee, names, evaluated, expr.span)
+        return self.call(callee, [bound[name] for name in names], expr.span)
+
+    def _eval_method(
+        self,
+        expr: ast.MethodCall,
+        function: ast.FunctionDef,
+        frame: dict[str, Value],
+        implicit: Value | None,
+    ) -> Value:
+        receiver = self._eval(expr.receiver, function, frame, implicit)
+        if expr.args is None:
+            if isinstance(receiver, ListValue) and expr.name == "len":
+                return IntValue(len(receiver.items))
+            return _read_field(receiver, expr.name, expr.span)
+        if not isinstance(receiver, ListValue):
+            raise RuntimeFailure(
+                Diagnostic(
+                    code="E12",
+                    message=f"{expr.name} requires a list receiver",
+                    span=expr.span,
+                    received=type_name(receiver),
+                )
+            )
+        if expr.name == "append":
+            value = self._eval(expr.args[0].value, function, frame, implicit)
+            return ListValue(receiver.items + (value,))
+        if expr.name == "take":
+            count = self._eval(expr.args[0].value, function, frame, implicit)
+            if not isinstance(count, IntValue):
+                raise RuntimeFailure(Diagnostic(code="E12", message="take requires Int", span=expr.span))
+            limit = max(0, min(count.value, len(receiver.items)))
+            return ListValue(receiver.items[:limit])
+        if expr.name == "filter":
+            kept = []
+            for item in receiver.items:
+                pred = self._eval(expr.args[0].value, function, frame, item)
+                if not isinstance(pred, BoolValue):
+                    raise RuntimeFailure(Diagnostic(code="E12", message="filter requires Bool", span=expr.span))
+                if pred.value:
+                    kept.append(item)
+            return ListValue(tuple(kept))
+        if expr.name == "map":
+            mapped = tuple(self._eval(expr.args[0].value, function, frame, item) for item in receiver.items)
+            return ListValue(mapped)
+        if expr.name == "sort":
+            reverse = False
+            if len(expr.args) == 2:
+                direction = expr.args[1].value
+                reverse = isinstance(direction, ast.Name) and direction.name == "desc"
+            decorated = []
+            for index, item in enumerate(receiver.items):
+                key = self._eval(expr.args[0].value, function, frame, item)
+                decorated.append((_sort_key(key), index, item))
+            if reverse:
+                decorated.sort(key=lambda row: row[0], reverse=True)
+            else:
+                decorated.sort(key=lambda row: (row[0], row[1]))
+            return ListValue(tuple(row[2] for row in decorated))
+        raise RuntimeFailure(
+            Diagnostic(code="E03", message=f"unknown method {expr.name}", span=expr.span, target=expr.name)
         )
 
 
@@ -372,7 +527,9 @@ def _binary(op: str, left: Value, right: Value, span: Span) -> Value:
             return IntValue(left.value // right.value)
         return IntValue(left.value % right.value)
 
-    if type_name(left) != type_name(right):
+    if type_name(left) != type_name(right) and not (
+        isinstance(left, (ListValue, RecordValue)) and isinstance(right, type(left))
+    ):
         raise RuntimeFailure(
             Diagnostic(
                 code="E12",
@@ -383,9 +540,9 @@ def _binary(op: str, left: Value, right: Value, span: Span) -> Value:
             )
         )
     if op == "==":
-        return BoolValue(left.value == right.value)
+        return BoolValue(_equal(left, right))
     if op == "!=":
-        return BoolValue(left.value != right.value)
+        return BoolValue(not _equal(left, right))
     if not isinstance(left, (IntValue, StrValue)):
         raise RuntimeFailure(
             Diagnostic(
@@ -403,3 +560,77 @@ def _binary(op: str, left: Value, right: Value, span: Span) -> Value:
     if op == ">=":
         return BoolValue(left.value >= right.value)
     raise RuntimeFailure(Diagnostic(code="E12", message=f"unknown operator {op}", span=span))
+
+
+def _equal(left: Value, right: Value) -> bool:
+    if isinstance(left, ListValue) and isinstance(right, ListValue):
+        return len(left.items) == len(right.items) and all(_equal(a, b) for a, b in zip(left.items, right.items, strict=True))
+    if isinstance(left, RecordValue) and isinstance(right, RecordValue):
+        return left.name == right.name and left.fields == right.fields
+    return left.value == right.value  # type: ignore[union-attr]
+
+
+def _sort_key(value: Value) -> object:
+    if isinstance(value, (IntValue, StrValue)):
+        return value.value
+    raise RuntimeFailure(Diagnostic(code="E12", message="sort key must be Int or Str"))
+
+
+def _read_field(receiver: Value, name: str, span: Span) -> Value:
+    if isinstance(receiver, ListValue) and name == "len":
+        return IntValue(len(receiver.items))
+    if isinstance(receiver, RecordValue):
+        value = receiver.get(name)
+        if value is None:
+            raise RuntimeFailure(
+                Diagnostic(code="E25", message=f"{receiver.name} has no field {name}", span=span, target=f"{receiver.name}.{name}")
+            )
+        return value
+    raise RuntimeFailure(
+        Diagnostic(code="E25", message=f"cannot read field {name} on {type_name(receiver)}", span=span, target=name)
+    )
+
+
+def _index(receiver: Value, index: Value, span: Span) -> Value:
+    if not isinstance(receiver, ListValue) or not isinstance(index, IntValue):
+        raise RuntimeFailure(Diagnostic(code="E12", message="index requires a list and Int", span=span))
+    position = index.value if index.value >= 0 else len(receiver.items) + index.value
+    if position < 0 or position >= len(receiver.items):
+        raise RuntimeFailure(Diagnostic(code="E26", message="index out of range", span=span))
+    return receiver.items[position]
+
+
+def _bind_evaluated(
+    callee: str,
+    names: list[str],
+    evaluated: list[tuple[ast.Arg, Value]],
+    span: Span,
+) -> dict[str, Value]:
+    bound: dict[str, Value] = {}
+    positional_index = 0
+    seen_named = False
+    for arg, value in evaluated:
+        if arg.name is None:
+            if seen_named:
+                raise RuntimeFailure(
+                    Diagnostic(code="E05", message="positional arguments must come before named arguments", span=arg.span)
+                )
+            if positional_index >= len(names):
+                raise RuntimeFailure(
+                    Diagnostic(code="E05", message=f"{callee} received too many arguments", span=span, target=callee)
+                )
+            bound[names[positional_index]] = value
+            positional_index += 1
+            continue
+        seen_named = True
+        if arg.name not in names:
+            raise RuntimeFailure(Diagnostic(code="E05", message=f"unknown argument {arg.name}", span=arg.span, target=arg.name))
+        if arg.name in bound:
+            raise RuntimeFailure(Diagnostic(code="E05", message=f"duplicate argument {arg.name}", span=arg.span, target=arg.name))
+        bound[arg.name] = value
+    missing = [name for name in names if name not in bound]
+    if missing:
+        raise RuntimeFailure(
+            Diagnostic(code="E05", message=f"{callee} missing arguments: {', '.join(missing)}", span=span, target=callee)
+        )
+    return bound

@@ -138,7 +138,7 @@ def _resolve_function(
     locals_defined: set[str] = set(params)
 
     for stmt in decl.body.statements:
-        has_hole = _resolve_stmt(
+        nested_hole, locals_defined, _returned = _resolve_stmt(
             stmt,
             decl,
             functions,
@@ -147,7 +147,8 @@ def _resolve_function(
             calls,
             unsupported,
             diagnostics,
-        ) or has_hole
+        )
+        has_hole = nested_hole or has_hole
 
     return ResolvedFunction(
         name=decl.name,
@@ -168,40 +169,78 @@ def _resolve_stmt(
     calls: list[str],
     unsupported: list[str],
     diagnostics: list[Diagnostic],
-) -> bool:
+) -> tuple[bool, set[str], bool]:
     if isinstance(stmt, ast.ErrorRegion):
         diagnostics.append(Diagnostic(code="E01", message=stmt.message, span=stmt.span))
-        return False
+        return False, locals_defined, False
     if isinstance(stmt, ast.Hole):
-        return True
+        return True, locals_defined, False
     if isinstance(stmt, ast.Return):
         _resolve_expr(stmt.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
-        return False
+        return False, locals_defined, True
     if isinstance(stmt, ast.Assign):
         _resolve_expr(stmt.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
-        locals_defined.add(stmt.name)
-        return False
+        defined = set(locals_defined)
+        defined.add(stmt.name)
+        return False, defined, False
     if isinstance(stmt, ast.If):
-        unsupported.append("if")
         _resolve_expr(stmt.condition, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
-        nested_hole = False
-        for inner in stmt.then_block.statements:
-            nested_hole = _resolve_stmt(inner, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics) or nested_hole
-        if stmt.else_block is not None:
-            for inner in stmt.else_block.statements:
-                nested_hole = _resolve_stmt(inner, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics) or nested_hole
-        return nested_hole
+        then_hole, then_defined, then_returned = _resolve_block(
+            stmt.then_block.statements, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics
+        )
+        if stmt.else_block is None:
+            else_hole, else_defined, else_returned = False, set(locals_defined), False
+        else:
+            else_hole, else_defined, else_returned = _resolve_block(
+                stmt.else_block.statements, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics
+            )
+        if then_returned and else_returned:
+            after = set(locals_defined)
+            returned = True
+        elif then_returned:
+            after = else_defined
+            returned = False
+        elif else_returned:
+            after = then_defined
+            returned = False
+        else:
+            after = then_defined & else_defined
+            returned = False
+        return then_hole or else_hole, after, returned
     if isinstance(stmt, ast.While):
-        unsupported.append("while")
         _resolve_expr(stmt.condition, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
-        nested_hole = False
-        for inner in stmt.body.statements:
-            nested_hole = _resolve_stmt(inner, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics) or nested_hole
-        return nested_hole
+        nested_hole, _body_defined, _body_returned = _resolve_block(
+            stmt.body.statements, decl, functions, records, set(locals_defined), calls, unsupported, diagnostics
+        )
+        return nested_hole, set(locals_defined), False
     diagnostics.append(
         Diagnostic(code="E01", message=f"unknown statement {stmt.kind}", span=stmt.span)
     )
-    return False
+    return False, locals_defined, False
+
+
+def _resolve_block(
+    statements: list[ast.Stmt],
+    decl: ast.FunctionDef,
+    functions: dict[str, ast.FunctionDef],
+    records: dict[str, ast.RecordDef],
+    locals_defined: set[str],
+    calls: list[str],
+    unsupported: list[str],
+    diagnostics: list[Diagnostic],
+) -> tuple[bool, set[str], bool]:
+    has_hole = False
+    defined = set(locals_defined)
+    returned = False
+    for stmt in statements:
+        nested_hole, defined, stmt_returned = _resolve_stmt(
+            stmt, decl, functions, records, defined, calls, unsupported, diagnostics
+        )
+        has_hole = nested_hole or has_hole
+        if stmt_returned:
+            returned = True
+            break
+    return has_hole, defined, returned
 
 
 def _resolve_expr(
@@ -251,7 +290,6 @@ def _resolve_expr(
         return
     if isinstance(expr, ast.Call):
         if expr.callee_kind == "record":
-            unsupported.append("record")
             if expr.callee not in records:
                 diagnostics.append(
                     Diagnostic(
@@ -275,40 +313,29 @@ def _resolve_expr(
             else:
                 expr.resolved = expr.callee
                 calls.append(expr.callee)
-                expected = len(functions[expr.callee].params)
-                if len(expr.args) != expected:
-                    diagnostics.append(
-                        Diagnostic(
-                            code="E05",
-                            message=f"{expr.callee} expects {expected} arguments, got {len(expr.args)}",
-                            span=expr.span,
-                            target=expr.callee,
-                            expected=str(expected),
-                            received=str(len(expr.args)),
-                        )
-                    )
         for arg in expr.args:
-            if arg.name is not None:
-                unsupported.append("named_args")
             _resolve_expr(arg.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
         return
     if isinstance(expr, ast.ImplicitField):
-        unsupported.append("implicit_field")
         return
     if isinstance(expr, ast.ListLit):
-        unsupported.append("list")
         for element in expr.elements:
             _resolve_expr(element, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
         return
     if isinstance(expr, ast.MethodCall):
-        unsupported.append("method")
         _resolve_expr(expr.receiver, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
         if expr.args:
-            for arg in expr.args:
+            for index, arg in enumerate(expr.args):
+                if (
+                    expr.name == "sort"
+                    and index == 1
+                    and isinstance(arg.value, ast.Name)
+                    and arg.value.name in {"asc", "desc"}
+                ):
+                    continue
                 _resolve_expr(arg.value, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
         return
     if isinstance(expr, ast.Index):
-        unsupported.append("index")
         _resolve_expr(expr.receiver, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
         _resolve_expr(expr.index, decl, functions, records, locals_defined, calls, unsupported, diagnostics)
         return

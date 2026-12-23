@@ -182,7 +182,9 @@ fn main()
     return loop(1)
 
 fn loop(n)
-    return loop(n)
+    if n < 0
+        return 0
+    return loop(n + 1)
 """
     result = run_source(source, filename="loop.eve", limits=Limits(max_depth=8, max_steps=10_000))
     assert not result.ok
