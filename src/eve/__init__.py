@@ -2,4 +2,4 @@
 
 __version__ = "0.1.0"
 LANGUAGE_VERSION = "0.1"
-SPEC_REVISION = 5
+SPEC_REVISION = 6

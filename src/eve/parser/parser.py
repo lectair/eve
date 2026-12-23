@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from lark import Lark, Token, Transformer, UnexpectedInput, v_args
+from lark.exceptions import VisitError
 from lark.lexer import Lexer
 
 from eve.ast import nodes as ast
 from eve.diagnostics.diagnostic import Diagnostic, Span
 from eve.parser.lexer import tokenize
 from eve.parser.source import SourceText
+from eve.parser.strings import InvalidString, decode_json_string
 
 _GRAMMAR = Path(__file__).with_name("eve.lark").read_text(encoding="utf-8")
 _TOKENS: list[Token] = []
@@ -86,6 +87,22 @@ def _parse_tokens(
             source, tokens, complete
         )
         return recovered_items, [diagnostic, *recovered_diagnostics], incomplete or recovered_incomplete, []
+    except (InvalidString, VisitError) as exc:
+        invalid = exc if isinstance(exc, InvalidString) else getattr(exc, "orig_exc", None)
+        if isinstance(invalid, InvalidString) or isinstance(exc, InvalidString):
+            recovered_items, recovered_diagnostics, recovered_incomplete = _recover(
+                source, tokens, complete
+            )
+            span = invalid.span if isinstance(invalid, InvalidString) else None
+            diagnostic = Diagnostic(
+                code="E01",
+                message=str(invalid if isinstance(invalid, InvalidString) else exc),
+                span=span or source.span(0, min(1, len(source.text))),
+            )
+            return recovered_items, recovered_diagnostics or [diagnostic], recovered_incomplete, []
+        span = source.span(0, min(1, len(source.text)))
+        diagnostic = Diagnostic(code="E01", message=str(exc), span=span)
+        return [], [diagnostic], False, []
     except Exception as exc:  # transformer or grammar mismatch
         span = source.span(0, min(1, len(source.text)))
         diagnostic = Diagnostic(code="E01", message=str(exc), span=span)
@@ -123,6 +140,20 @@ def _recover(
                     message=diagnostic.message,
                     fragment=fragment,
                     incomplete=chunk_incomplete,
+                )
+            )
+        except (InvalidString, VisitError) as exc:
+            invalid = exc if isinstance(exc, InvalidString) else getattr(exc, "orig_exc", None)
+            start = chunk[0].start_pos
+            end = chunk[-1].end_pos
+            message = str(invalid if isinstance(invalid, InvalidString) else exc)
+            span = invalid.span if isinstance(invalid, InvalidString) and invalid.span is not None else source.span(start, end)
+            diagnostics.append(Diagnostic(code="E01", message=message, span=span))
+            items.append(
+                ast.ErrorRegion(
+                    span=source.span(start, end),
+                    message=message,
+                    fragment=source.text[start:end],
                 )
             )
         except Exception as exc:
@@ -426,7 +457,8 @@ class AstBuilder(Transformer):
         if isinstance(first, Token) and first.type == "INT":
             return ast.IntLit(span=self._token_span(first), value=int(str(first)))
         if isinstance(first, Token) and first.type == "STRING":
-            return ast.StrLit(span=self._token_span(first), value=json.loads(str(first)))
+            span = self._token_span(first)
+            return ast.StrLit(span=span, value=decode_json_string(str(first), span))
         if isinstance(first, Token) and first.type == "TRUE":
             return ast.BoolLit(span=self._token_span(first), value=True)
         if isinstance(first, Token) and first.type == "FALSE":

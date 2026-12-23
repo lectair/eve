@@ -54,11 +54,14 @@ class SemanticGraph:
     symbols: dict[str, Symbol] = field(default_factory=dict)
     functions: dict[str, FunctionEntity] = field(default_factory=dict)
     records: dict[str, RecordDef] = field(default_factory=dict)
+    record_ids: dict[str, str] = field(default_factory=dict)
+    field_ids: dict[str, dict[str, str]] = field(default_factory=dict)
     holes: dict[str, HoleEntity] = field(default_factory=dict)
     nodes: dict[str, GraphNode] = field(default_factory=dict)
     edges: list[Edge] = field(default_factory=list)
     reverse: dict[str, list[Edge]] = field(default_factory=dict)
     next_id: int = 1
+    next_node: int = 1
 
     def alloc(self, prefix: str) -> str:
         value = f"{prefix}:{self.next_id}"
@@ -74,9 +77,25 @@ class SemanticGraph:
     def copy(self) -> SemanticGraph:
         from eve.ast.clone import clone_function, clone_record
 
-        cloned = SemanticGraph(revision=self.revision, parent=self.parent, next_id=self.next_id)
-        cloned.symbols = dict(self.symbols)
+        cloned = SemanticGraph(
+            revision=self.revision,
+            parent=self.parent,
+            next_id=self.next_id,
+            next_node=self.next_node,
+        )
+        cloned.symbols = {
+            key: Symbol(
+                symbol_id=symbol.symbol_id,
+                name=symbol.name,
+                kind=symbol.kind,
+                owner=symbol.owner,
+                span=symbol.span,
+            )
+            for key, symbol in self.symbols.items()
+        }
         cloned.records = {name: clone_record(record) for name, record in self.records.items()}
+        cloned.record_ids = dict(self.record_ids)
+        cloned.field_ids = {name: dict(fields) for name, fields in self.field_ids.items()}
         cloned.holes = {
             key: HoleEntity(
                 symbol_id=hole.symbol_id,
@@ -87,7 +106,10 @@ class SemanticGraph:
             )
             for key, hole in self.holes.items()
         }
-        cloned.nodes = dict(self.nodes)
+        cloned.nodes = {
+            key: GraphNode(node_id=node.node_id, kind=node.kind, owner=node.owner, span=node.span)
+            for key, node in self.nodes.items()
+        }
         cloned.edges = list(self.edges)
         cloned.reverse = {key: list(value) for key, value in self.reverse.items()}
         for name, entity in self.functions.items():

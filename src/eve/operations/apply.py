@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 from eve.ast import nodes as ast
-from eve.ast.clone import clone_expr, clone_stmt
+from eve.ast.clone import clone_expr, clone_record, clone_stmt
 from eve.core.graph import FunctionEntity, HoleEntity, SemanticGraph, Symbol
+from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic
+from eve.operations.arguments import apply_argument_replace
+from eve.operations.insert import apply_insert
+from eve.operations.rename import apply_rename
+from eve.operations.select import select_replace_target
+from eve.operations.stamp import stamp_graph
 
 
 def apply_edits(graph: SemanticGraph, edits: list[ast.Edit | ast.Batch]) -> list[Diagnostic]:
@@ -15,12 +21,17 @@ def apply_edits(graph: SemanticGraph, edits: list[ast.Edit | ast.Batch]) -> list
     return diagnostics
 
 
-def apply_edit(graph: SemanticGraph, edit: ast.Edit | ast.Batch) -> list[Diagnostic]:
+def apply_edit(
+    graph: SemanticGraph,
+    edit: ast.Edit | ast.Batch,
+    program: ResolvedProgram | None = None,
+) -> list[Diagnostic]:
+    stamp_graph(graph)
     if isinstance(edit, ast.Batch):
         return [
             Diagnostic(
                 code="E14",
-                message="begin/commit batches are not part of milestone 3",
+                message="nested begin/commit batches are not valid",
                 span=edit.span,
             )
         ]
@@ -28,11 +39,90 @@ def apply_edit(graph: SemanticGraph, edit: ast.Edit | ast.Batch) -> list[Diagnos
         return _apply_resolve(graph, edit)
     if isinstance(edit, ast.Replace):
         return _apply_replace(graph, edit)
+    if isinstance(edit, ast.Insert):
+        return apply_insert(graph, edit, _register_holes)
+    if isinstance(edit, ast.Rename):
+        analyzed = program if program is not None else _analyze(graph)
+        return apply_rename(graph, edit, analyzed)
     return [
         Diagnostic(
             code="E14",
-            message=f"{edit.kind} is parsed but not applied in milestone 3",
+            message=f"{edit.kind} is parsed but not applied in milestone 5A",
             span=edit.span,
+        )
+    ]
+
+
+def apply_node_replace(
+    graph: SemanticGraph,
+    node_id: str,
+    revision: int,
+    value: ast.Expr,
+    span=None,
+) -> list[Diagnostic]:
+    if revision != graph.revision:
+        return [
+            Diagnostic(
+                code="E16",
+                message=f"node selector {node_id} is not valid for revision {graph.revision}",
+                span=span,
+                target=node_id,
+                data={"revision": graph.revision, "requested": revision},
+            )
+        ]
+    stamp_graph(graph)
+    node = _find_graph_node(graph, node_id)
+    if node is None:
+        return [
+            Diagnostic(
+                code="E16",
+                message=f"unknown node selector {node_id}",
+                span=span,
+                target=node_id,
+                data={"revision": graph.revision},
+            )
+        ]
+    replacement = clone_expr(value)
+    if isinstance(node, ast.Return):
+        node.value = replacement
+        return []
+    if isinstance(node, ast.Arg):
+        node.value = replacement
+        return []
+    if isinstance(node, ast.Call):
+        if not isinstance(replacement, ast.Call):
+            return [
+                Diagnostic(
+                    code="E16",
+                    message="replacing a call requires a call expression",
+                    span=span,
+                    target=node_id,
+                )
+            ]
+        node.callee = replacement.callee
+        node.args = replacement.args
+        node.callee_kind = replacement.callee_kind
+        node.resolved = None
+        return []
+    if isinstance(node, ast.MethodCall):
+        if not isinstance(replacement, ast.Call):
+            return [
+                Diagnostic(
+                    code="E16",
+                    message="replacing a method requires a call expression",
+                    span=span,
+                    target=node_id,
+                )
+            ]
+        node.name = replacement.callee
+        node.args = replacement.args
+        return []
+    return [
+        Diagnostic(
+            code="E16",
+            message=f"node {node_id} is not an editable call, return, or argument",
+            span=span,
+            target=node_id,
         )
     ]
 
@@ -59,7 +149,7 @@ def _apply_resolve(graph: SemanticGraph, edit: ast.Resolve) -> list[Diagnostic]:
                 message=f"ambiguous hole {edit.name}",
                 span=edit.span,
                 target=edit.name,
-                data={"candidates": [hole.owner for hole in matches]},
+                data={"candidates": [hole.owner for hole in matches], "revision": graph.revision},
             )
         ]
     hole = matches[0]
@@ -96,7 +186,6 @@ def _apply_resolve(graph: SemanticGraph, edit: ast.Resolve) -> list[Diagnostic]:
     function.hole_ids.pop(edit.name, None)
     for stmt in replacement:
         _register_holes(graph, function, stmt)
-    graph.revision += 1
     return []
 
 
@@ -111,55 +200,27 @@ def _apply_replace(graph: SemanticGraph, edit: ast.Replace) -> list[Diagnostic]:
                 target=target.function,
             )
         ]
+    selected, diagnostics = select_replace_target(graph, target.function, target.selector, edit.span)
+    if diagnostics:
+        return diagnostics
+    assert selected is not None
     if target.arg_index is not None or target.arg_name is not None:
-        return [
-            Diagnostic(
-                code="E14",
-                message="argument-level replace is not part of milestone 3",
-                span=edit.span,
-                target=f"{target.function}.{target.selector}",
-            )
-        ]
-    function = graph.functions[target.function]
-    if target.selector == "return":
-        returns = _collect_returns(function.decl)
-        if len(returns) != 1:
+        if isinstance(selected, ast.Return):
             return [
                 Diagnostic(
-                    code="E17" if returns else "E16",
-                    message=(
-                        f"{target.function}.return is ambiguous"
-                        if returns
-                        else f"{target.function} has no return to replace"
-                    ),
+                    code="E16",
+                    message="return selectors do not take arguments",
                     span=edit.span,
-                    target=f"{target.function}.return",
-                    data={"count": len(returns)},
+                    target=f"{target.function}.{target.selector}",
                 )
             ]
-        returns[0].value = clone_expr(edit.value)
-        graph.revision += 1
-        return []
+        return apply_argument_replace(graph, target, edit.value, selected, edit.span)
 
-    calls = _collect_calls(function.decl, target.selector)
-    methods = _collect_methods(function.decl, target.selector)
-    matches = len(calls) + len(methods)
-    if matches != 1:
-        return [
-            Diagnostic(
-                code="E17" if matches else "E16",
-                message=(
-                    f"{target.function}.{target.selector} is ambiguous"
-                    if matches
-                    else f"no unique {target.selector} in {target.function}"
-                ),
-                span=edit.span,
-                target=f"{target.function}.{target.selector}",
-                data={"count": matches},
-            )
-        ]
     replacement = clone_expr(edit.value)
-    if calls:
+    if isinstance(selected, ast.Return):
+        selected.value = replacement
+        return []
+    if isinstance(selected, ast.Call):
         if not isinstance(replacement, ast.Call):
             return [
                 Diagnostic(
@@ -169,25 +230,22 @@ def _apply_replace(graph: SemanticGraph, edit: ast.Replace) -> list[Diagnostic]:
                     target=f"{target.function}.{target.selector}",
                 )
             ]
-        current = calls[0]
-        current.callee = replacement.callee
-        current.args = replacement.args
-        current.callee_kind = replacement.callee_kind
-        current.resolved = None
-    else:
-        if not isinstance(replacement, ast.Call):
-            return [
-                Diagnostic(
-                    code="E16",
-                    message="replacing a method requires a call expression",
-                    span=edit.span,
-                    target=f"{target.function}.{target.selector}",
-                )
-            ]
-        current = methods[0]
-        current.name = replacement.callee
-        current.args = replacement.args
-    graph.revision += 1
+        selected.callee = replacement.callee
+        selected.args = replacement.args
+        selected.callee_kind = replacement.callee_kind
+        selected.resolved = None
+        return []
+    if not isinstance(replacement, ast.Call):
+        return [
+            Diagnostic(
+                code="E16",
+                message="replacing a method requires a call expression",
+                span=edit.span,
+                target=f"{target.function}.{target.selector}",
+            )
+        ]
+    selected.name = replacement.callee
+    selected.args = replacement.args
     return []
 
 
@@ -212,9 +270,61 @@ def register_function(graph: SemanticGraph, decl: ast.FunctionDef) -> list[Diagn
         span=decl.span,
     )
     graph.nodes[symbol_id] = GraphNode_function(symbol_id, decl)
+    decl.node_id = symbol_id
     for stmt in decl.body.statements:
         _register_holes(graph, entity, stmt)
     return []
+
+
+def register_record(graph: SemanticGraph, record: ast.RecordDef) -> list[Diagnostic]:
+    if record.name in graph.records:
+        return [
+            Diagnostic(
+                code="E02",
+                message=f"duplicate record {record.name}",
+                span=record.span,
+                target=record.name,
+            )
+        ]
+    cloned = clone_record(record)
+    symbol_id = graph.alloc("rec")
+    graph.records[cloned.name] = cloned
+    graph.record_ids[cloned.name] = symbol_id
+    graph.symbols[symbol_id] = Symbol(
+        symbol_id=symbol_id,
+        name=cloned.name,
+        kind="record",
+        owner=None,
+        span=cloned.span,
+    )
+    field_ids: dict[str, str] = {}
+    seen: set[str] = set()
+    diagnostics: list[Diagnostic] = []
+    for field in cloned.fields:
+        if field.name in seen:
+            diagnostics.append(
+                Diagnostic(
+                    code="E02",
+                    message=f"duplicate field {cloned.name}.{field.name}",
+                    span=field.span,
+                    target=f"{cloned.name}.{field.name}",
+                )
+            )
+            continue
+        seen.add(field.name)
+        field_id = graph.alloc("fld")
+        field_ids[field.name] = field_id
+        field.node_id = field_id
+        graph.symbols[field_id] = Symbol(
+            symbol_id=field_id,
+            name=field.name,
+            kind="field",
+            owner=cloned.name,
+            span=field.span,
+        )
+    graph.field_ids[cloned.name] = field_ids
+    cloned.node_id = symbol_id
+    return diagnostics
 
 
 def GraphNode_function(symbol_id: str, decl: ast.FunctionDef):
@@ -256,26 +366,6 @@ def _register_holes(graph: SemanticGraph, entity: FunctionEntity, stmt: ast.Stmt
             _register_holes(graph, entity, inner)
 
 
-def _collect_returns(fn: ast.FunctionDef) -> list[ast.Return]:
-    found: list[ast.Return] = []
-    _walk_returns(fn.body.statements, found)
-    return found
-
-
-def _walk_returns(statements: list[ast.Stmt], found: list[ast.Return]) -> None:
-    for stmt in statements:
-        if isinstance(stmt, ast.Return):
-            found.append(stmt)
-        elif isinstance(stmt, ast.If):
-            _walk_returns(stmt.then_block.statements, found)
-            if stmt.else_block is not None:
-                _walk_returns(stmt.else_block.statements, found)
-        elif isinstance(stmt, ast.While):
-            _walk_returns(stmt.body.statements, found)
-        elif isinstance(stmt, ast.For):
-            _walk_returns(stmt.body.statements, found)
-
-
 def _replace_hole(statements: list[ast.Stmt], name: str, replacement: list[ast.Stmt]) -> bool:
     for index, stmt in enumerate(statements):
         if isinstance(stmt, ast.Hole) and stmt.name == name:
@@ -293,111 +383,28 @@ def _replace_hole(statements: list[ast.Stmt], name: str, replacement: list[ast.S
     return False
 
 
-def _collect_methods(fn: ast.FunctionDef, name: str) -> list[ast.MethodCall]:
-    found: list[ast.MethodCall] = []
-    for stmt in fn.body.statements:
-        _walk_methods_stmt(stmt, name, found)
-    return found
+def _analyze(graph: SemanticGraph) -> ResolvedProgram:
+    from eve.ast.nodes import Module
+    from eve.core.resolve import resolve_graph
+    from eve.types.infer import infer_program
+
+    module = Module(filename="<edit>", source="", items=[], diagnostics=[])
+    resolved = resolve_graph(graph, module, [])
+    resolved.resolve_diagnostics = list(resolved.diagnostics)
+    return infer_program(resolved)
 
 
-def _walk_methods_stmt(stmt: ast.Stmt, name: str, found: list[ast.MethodCall]) -> None:
-    if isinstance(stmt, ast.Assign):
-        _walk_methods_expr(stmt.value, name, found)
-    elif isinstance(stmt, ast.Return):
-        _walk_methods_expr(stmt.value, name, found)
-    elif isinstance(stmt, ast.If):
-        _walk_methods_expr(stmt.condition, name, found)
-        for inner in stmt.then_block.statements:
-            _walk_methods_stmt(inner, name, found)
-        if stmt.else_block is not None:
-            for inner in stmt.else_block.statements:
-                _walk_methods_stmt(inner, name, found)
-    elif isinstance(stmt, ast.While):
-        _walk_methods_expr(stmt.condition, name, found)
-        for inner in stmt.body.statements:
-            _walk_methods_stmt(inner, name, found)
-    elif isinstance(stmt, ast.For):
-        _walk_methods_expr(stmt.iterable, name, found)
-        for inner in stmt.body.statements:
-            _walk_methods_stmt(inner, name, found)
+def _find_graph_node(graph: SemanticGraph, node_id: str) -> ast.Node | None:
+    from eve.operations.walk import iter_nodes
 
-
-def _walk_methods_expr(expr: ast.Expr, name: str, found: list[ast.MethodCall]) -> None:
-    if isinstance(expr, ast.MethodCall):
-        if expr.name == name and expr.args is not None:
-            found.append(expr)
-        _walk_methods_expr(expr.receiver, name, found)
-        if expr.args:
-            for arg in expr.args:
-                _walk_methods_expr(arg.value, name, found)
-        return
-    if isinstance(expr, ast.Unary):
-        _walk_methods_expr(expr.operand, name, found)
-    elif isinstance(expr, ast.Binary):
-        _walk_methods_expr(expr.left, name, found)
-        _walk_methods_expr(expr.right, name, found)
-    elif isinstance(expr, ast.Call):
-        for arg in expr.args:
-            _walk_methods_expr(arg.value, name, found)
-    elif isinstance(expr, ast.Index):
-        _walk_methods_expr(expr.receiver, name, found)
-        _walk_methods_expr(expr.index, name, found)
-    elif isinstance(expr, ast.ListLit):
-        for item in expr.elements:
-            _walk_methods_expr(item, name, found)
-
-
-def _collect_calls(fn: ast.FunctionDef, name: str) -> list[ast.Call]:
-    found: list[ast.Call] = []
-    for stmt in fn.body.statements:
-        _walk_calls_stmt(stmt, name, found)
-    return found
-
-
-def _walk_calls_stmt(stmt: ast.Stmt, name: str, found: list[ast.Call]) -> None:
-    if isinstance(stmt, ast.Assign):
-        _walk_calls_expr(stmt.value, name, found)
-    elif isinstance(stmt, ast.Return):
-        _walk_calls_expr(stmt.value, name, found)
-    elif isinstance(stmt, ast.If):
-        _walk_calls_expr(stmt.condition, name, found)
-        for inner in stmt.then_block.statements:
-            _walk_calls_stmt(inner, name, found)
-        if stmt.else_block is not None:
-            for inner in stmt.else_block.statements:
-                _walk_calls_stmt(inner, name, found)
-    elif isinstance(stmt, ast.While):
-        _walk_calls_expr(stmt.condition, name, found)
-        for inner in stmt.body.statements:
-            _walk_calls_stmt(inner, name, found)
-    elif isinstance(stmt, ast.For):
-        _walk_calls_expr(stmt.iterable, name, found)
-        for inner in stmt.body.statements:
-            _walk_calls_stmt(inner, name, found)
-
-
-def _walk_calls_expr(expr: ast.Expr, name: str, found: list[ast.Call]) -> None:
-    if isinstance(expr, ast.Call) and expr.callee == name:
-        found.append(expr)
-        for arg in expr.args:
-            _walk_calls_expr(arg.value, name, found)
-        return
-    if isinstance(expr, ast.Unary):
-        _walk_calls_expr(expr.operand, name, found)
-    elif isinstance(expr, ast.Binary):
-        _walk_calls_expr(expr.left, name, found)
-        _walk_calls_expr(expr.right, name, found)
-    elif isinstance(expr, ast.Call):
-        for arg in expr.args:
-            _walk_calls_expr(arg.value, name, found)
-    elif isinstance(expr, ast.MethodCall):
-        _walk_calls_expr(expr.receiver, name, found)
-        if expr.args:
-            for arg in expr.args:
-                _walk_calls_expr(arg.value, name, found)
-    elif isinstance(expr, ast.Index):
-        _walk_calls_expr(expr.receiver, name, found)
-        _walk_calls_expr(expr.index, name, found)
-    elif isinstance(expr, ast.ListLit):
-        for item in expr.elements:
-            _walk_calls_expr(item, name, found)
+    for record in graph.records.values():
+        if record.node_id == node_id:
+            return record
+        for field in record.fields:
+            if field.node_id == node_id:
+                return field
+    for entity in graph.functions.values():
+        for node in iter_nodes(entity.decl):
+            if node.node_id == node_id:
+                return node
+    return None

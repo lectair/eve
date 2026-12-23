@@ -4,6 +4,7 @@ import json
 
 from eve.ast import nodes as ast
 from eve.core.program import ResolvedProgram
+from eve.parser.strings import has_unpaired_surrogate
 
 # Precedence follows specification §8.1. Higher values bind tighter.
 _PREC_COMPARE = 1
@@ -27,6 +28,9 @@ class ConsolidateError(Exception):
 def consolidate(program: ResolvedProgram) -> str:
     if program.pending_references:
         raise ConsolidateError("cannot consolidate pending references")
+    integrity = [diagnostic for diagnostic in program.diagnostics if diagnostic.owner is None]
+    if integrity:
+        raise ConsolidateError("cannot consolidate a program with structural diagnostics")
     chunks: list[str] = []
     for record in program.records.values():
         chunks.append(_record(record))
@@ -34,7 +38,13 @@ def consolidate(program: ResolvedProgram) -> str:
         if function.has_hole:
             raise ConsolidateError(f"cannot consolidate unresolved hole in {function.name}")
         chunks.append(_function(function.decl))
-    return "\n\n".join(chunks) + ("\n" if chunks else "")
+    text = "\n\n".join(chunks) + ("\n" if chunks else "")
+    text.encode("utf-8")
+    return text
+
+
+def export_program(program: ResolvedProgram) -> str:
+    return consolidate(program)
 
 
 def _record(record: ast.RecordDef) -> str:
@@ -101,7 +111,11 @@ def _emit(expr: ast.Expr) -> tuple[str, int]:
         return ("true" if expr.value else "false"), _PREC_ATOM
     if isinstance(expr, ast.StrLit):
         # Parser decodes strings with json.loads. Keep UTF-8 and JSON escapes.
-        return json.dumps(expr.value, ensure_ascii=False), _PREC_ATOM
+        if has_unpaired_surrogate(expr.value):
+            raise ConsolidateError("cannot consolidate unpaired Unicode surrogate")
+        encoded = json.dumps(expr.value, ensure_ascii=False)
+        encoded.encode("utf-8")
+        return encoded, _PREC_ATOM
     if isinstance(expr, ast.Name):
         return expr.name, _PREC_ATOM
     if isinstance(expr, ast.ImplicitField):

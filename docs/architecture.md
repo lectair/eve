@@ -1,6 +1,6 @@
 # eve architecture (implemented)
 
-This document describes the implementation as it exists after milestone 4.5. Later sections of the specification remain unimplemented.
+This document describes the implementation as it exists after milestone 5A. Persistence, sessions, and later CLI commands remain unimplemented.
 
 ## Pipeline
 
@@ -26,7 +26,7 @@ The interpreter walks a cloned, validated snapshot. It does not reparse source, 
 
 A UTF-8 BOM is skipped. After `.`, reserved words are accepted as selector names. `for` and `in` are control words. `min`, `max`, and `abs` remain ordinary names.
 
-`eve.parser.parser` feeds those tokens to Lark using `src/eve/parser/eve.lark`, which follows specification §8.1. The transformer builds explicit AST nodes with source spans.
+`eve.parser.parser` feeds those tokens to Lark using `src/eve/parser/eve.lark`, which follows specification §8.1. The transformer builds explicit AST nodes with source spans. String literals use JSON decoding and reject unpaired Unicode surrogates.
 
 If the full file does not parse, the parser splits top-level items and keeps later valid declarations. Malformed regions become `ErrorRegion` nodes. `parse_source(..., complete=False)` marks end-of-input failures as incomplete rather than confirmed syntax errors.
 
@@ -35,17 +35,37 @@ If the full file does not parse, the parser splits top-level items and keeps lat
 `eve.core.load` walks parsed items in source order:
 
 1. Register each function or record and assign a stable identity.
-2. Apply `resolve` and `replace` against entities already declared.
+2. Apply edits against entities already declared.
 3. Resolve names on the resulting bodies.
 4. Infer types for that revision.
 
-Holes live in a separate namespace from values. A hole keeps its identity until it is resolved. Replacing a return expression does not change the owning function identity.
+Holes live in a separate namespace from values. A hole keeps its identity until it is resolved. Replacing a return expression does not change the owning function identity. Renaming a record field keeps the field identity.
 
-The graph stores symbols, function entities, holes, dependency edges, and reverse lookups. Each successful edit increments the revision counter. A failed edit leaves the previous in-memory revision unchanged.
+The graph stores symbols, function entities, record and field identities, holes, dependency edges, reverse lookups, and revision-bound node identifiers. Each successful isolated edit or successful batch increments the revision counter. A failed edit leaves the previous in-memory revision unchanged.
 
 `resolve` with a block splices those statements in place of the hole, including a hole nested in `if`, `while`, or `for`. `resolve name = expr` is rejected for a block hole.
 
-`replace f.return` rewrites the unique return expression. `replace f.name` rewrites a unique call or collection method and keeps a method receiver. Zero or several matches are rejected. Argument selectors remain unimplemented.
+## Structural edits
+
+Edits copy the graph, mutate resolved nodes, and publish only after the candidate succeeds.
+
+- `replace f.return` rewrites the unique return expression.
+- `replace f.name` rewrites a unique call or collection method and keeps a method receiver.
+- `replace f.name.args[i]` rewrites one written argument.
+- `replace f.name.args.p` rewrites the argument bound to parameter `p`, even if it was passed by position, and may add a missing named argument.
+- `insert f.before(x)` / `insert f.after(x)` splice a block beside the unique defining assignment of local `x`.
+- `rename R.old -> new` updates the field and every resolved reference bound to that field.
+- `begin` / `commit` applies the enclosed edits as one revision.
+
+Zero or several matches are rejected. Ambiguous diagnostics include candidate node identifiers for the current revision. Those identifiers are not written to consolidated source.
+
+`extend` and `remove` remain unimplemented in 5A.
+
+## Transactions
+
+An isolated edit is an implicit transaction. `begin_transaction` copies the committed graph into a private candidate. Operations apply in order. A structural failure discards the candidate. Commit publishes one new revision and restamps node identifiers. Prepared snapshots keep the revision they cloned.
+
+Transient type errors inside a batch may be repaired by a later operation. Commit does not require unrelated functions to type-check.
 
 ## Symbol resolution
 
@@ -63,6 +83,8 @@ A hole may leave constraints partial. A complete function whose uses do not dete
 
 `check` uses whole-program inference. `prepare` runs a fresh inference pass over the reachable closure only. An unrelated caller therefore cannot contaminate the signature used to execute `main`. `execute` does not infer types.
 
+Rename uses the inferred receiver types of the current candidate so that only bound field references change.
+
 ## Execution snapshot
 
 `prepare(program, entry)` first rejects program-wide integrity diagnostics. It then checks resolve errors and type errors in the reachable closure, and clones those function bodies. A later edit cannot mutate that snapshot. A hole or local error blocks execution only when it is reachable from the entry. Unreachable holes and unreachable local errors still fail `check`.
@@ -71,16 +93,18 @@ A hole may leave constraints partial. A complete function whose uses do not dete
 
 The interpreter does not reparse source, apply edits, or use Python `eval`/`exec`. Integer division uses floor semantics. `Bool` is not coerced to `Int`. Lists are homogeneous. `append` returns a new list. `sort` is stable. Negative indexes count from the end. Out-of-range access is `E26`. `min`, `max`, and `abs` accept only `Int`. `sum`, `any`, and `all` preserve the input list. Each element examined by those three aggregates consumes one execution step. `any` and `all` still stop at the first decisive element.
 
-## Consolidation
+## Consolidation and export
 
-`eve.core.consolidate` emits the current declarations in stable order, without edit history. Executable consolidation rejects remaining holes and pending references. Canonical expressions restore the precedence and associativity of specification §8.1, and strings are emitted as JSON so a consolidated file reloads to the same values. A second consolidation after reload is byte-stable.
+`eve.core.consolidate` and `export_program` emit the current declarations in stable order, without edit history. Executable export rejects remaining holes, pending references, structural diagnostics, and unpaired surrogates. Canonical expressions restore the precedence and associativity of specification §8.1, and strings are emitted as JSON so a consolidated file reloads to the same values. A second export after reload is byte-stable.
+
+`eve export` is not a CLI command yet.
 
 ## Diagnostics
 
 | Code | Meaning |
 |---|---|
-| E01 | Syntax or indentation error |
-| E02 | Duplicate declaration or illegal loop shadowing |
+| E01 | Syntax, indentation, or invalid string error |
+| E02 | Duplicate declaration, field collision, or illegal loop shadowing |
 | E03 | Undefined name, function, record, or type |
 | E05 | Arity or argument binding error |
 | E06 | Function used as a value |
@@ -109,8 +133,8 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 `eve check FILE` analyzes the complete program without executing.  
 `eve build` exits 2 and reports that compilation is reserved.
 
-Sessions, JSON-RPC, context views, and SQLite persistence are not implemented yet.
+Sessions, JSON-RPC, context views, SQLite persistence, `eve export`, and `eve patch` are not implemented yet.
 
 ## Future backend boundary
 
-A later compiler can consume the same prepared snapshot. Function identity, resolved calls, inferred signatures, and revision numbers are already recorded. No compilation cache exists in this revision.
+A later compiler can consume the same prepared snapshot. Function identity, resolved calls, inferred signatures, and revision numbers are already recorded. Persistence can publish the same in-memory candidate that 5A already validates. No compilation cache exists in this revision.

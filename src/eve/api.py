@@ -4,9 +4,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from eve.core.consolidate import export_program
 from eve.core.load import load_source
 from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic
+from eve.operations.transaction import Candidate, begin_candidate, commit_candidate
 from eve.runtime.engine import Limits, check_program, execute, prepare
 
 
@@ -68,3 +70,16 @@ def load_file(path: str | Path) -> ResolvedProgram:
     file_path = Path(path)
     source = file_path.read_text(encoding="utf-8")
     return load_source(source, filename=str(file_path))
+
+
+def export_source(source: str, filename: str = "<memory>") -> str:
+    return export_program(load_source(source, filename=filename))
+
+
+def begin_transaction(program: ResolvedProgram, base: int | None = None) -> Candidate:
+    return begin_candidate(program, base=base)
+
+
+def commit_transaction(program: ResolvedProgram, candidate: Candidate) -> ResolvedProgram:
+    resolved, _diagnostics = commit_candidate(program, candidate)
+    return resolved

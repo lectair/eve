@@ -10,6 +10,7 @@ from eve.diagnostics.diagnostic import Diagnostic, Span
 class Node:
     span: Span
     kind: str = field(init=False)
+    node_id: str | None = field(default=None, kw_only=True)
 
 
 @dataclass

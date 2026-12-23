@@ -105,6 +105,11 @@ def infer_closure(program: ResolvedProgram, names: set[str]) -> list[Diagnostic]
     return list(state.diagnostics)
 
 
+def infer_state(program: ResolvedProgram) -> InferState:
+    state, _signatures = _infer(program, None)
+    return state
+
+
 def _infer(program: ResolvedProgram, only: set[str] | None) -> tuple[InferState, dict[str, Signature]]:
     state = InferState()
     known_records = set(program.records)
