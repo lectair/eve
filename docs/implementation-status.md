@@ -1,6 +1,6 @@
 # Implementation status
 
-Current milestone: **5A complete**, including publication-invariant corrections and confirmed-state publication. Milestone 5 is not complete.
+Current milestone: **5B complete** for the core session API, SQLite persistence, receipts, undo, recovery, and multi-process publication. Milestone 5 is not complete.
 
 Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 
@@ -34,18 +34,22 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 - A failed edit keeps the previous valid graph for inspection, marks `failed_publication`, and does not let `run` execute that older revision as a substitute.
 - Source recovery validates transaction checkpoints in order and does not reload every shorter prefix.
 - Executable export rejects semantically invalid programs.
+- Durable sessions persist confirmed graphs as JSON in SQLite, including stable semantic identities, lineage, `state_id`, receipts, and revision history.
+- Session mutations follow specification §14.2: required `session`/`base`/`op`, one read snapshot, candidate preparation outside the write lock, `BEGIN IMMEDIATE` publication, receipt replay, and bounded `BUSY`.
+- Undo publishes a new revision with the previous program content. Old bases and selectors stay invalid.
+- File-backed sessions keep the original file unchanged, detect `SOURCE_CHANGED`, and isolate worktrees by physical root plus normalized relative path.
+- Portable `.eve` files still execute without SQLite.
 
 ## Partial
 
-- A04 core export, reload, and byte-identical second export are verified. `eve export` remains a later CLI command.
+- A04 core export, reload, and byte-identical second export are verified. Session export can write a separate file. `eve export` remains a later CLI command.
 - A05 ranking transaction, homonyms, ties, and limit 20 are verified in the core API.
 - A19 cases for an untyped empty list, invalid index, division by zero, and an exhausted step budget are covered. Broader acceptance packaging remains later.
+- B01–B05 core and multi-process session scenarios are verified. CLI integration of those cases remains later, as specification §14.3 assigns CLI-dependent acceptance to milestone 6.
 
 ## Unimplemented
 
-Milestone 5B: SQLite persistence, sessions, undo, receipts, and multi-process publication.
-
-Milestone 5C: `extend`, `remove`, public `eve patch` / `eve export` / `eve undo`, and session recovery after restart.
+Milestone 5C: `extend`, `remove`, and public `eve patch` / `eve export` / `eve undo`.
 
 Milestones 6–7: CLI context/graph, JSON-RPC, primer, remaining acceptance cases, benchmarks.
 
@@ -66,7 +70,7 @@ Implicit element syntax is **not** implemented. See the non-normative note `docs
 | A09 | Not started: token-split loading is a later milestone. |
 | A10 | Not started: automatic expression holes are later work. |
 | A11 | Verified: independent hole does not block `run` of `main`; `check` still reports it. |
-| A12–A18 | Not started, except snapshot isolation of older prepared revisions. |
+| A12–A18 | Partial: A12 core conflict is covered by session publication. A17 undo after restart is covered in the core API. CLI, JSON-RPC, incremental analysis, and remaining A12–A18 items stay later. |
 | A19 | Partial: empty untyped list, invalid index, division by zero, and step-limit loop are diagnosed. |
 | A20 | Not started. |
 | A21 | Verified: `for` over lists, including empty, nested, and internal `return`. |
@@ -77,18 +81,29 @@ Implicit element syntax is **not** implemented. See the non-normative note `docs
 | A26 | Verified: hole inside `for` can be resolved. |
 | A27 | Verified: unique replace inside `for`; two matches rejected. |
 | A28 | Verified: reassigning the source list does not change the captured iteration. |
-| B01–B09 | Not started. Persistence and typed host input belong to later milestones. |
+| B01 | Core verified: eight writers, one publication, seven `STALE_BASE`. CLI later. |
+| B02 | Core verified: eight identical deliveries, one revision, seven replays, plus intervening commit, `OP_MISMATCH`, and replay after a later edit. CLI later. |
+| B03 | Core verified: rollback before commit, lost response after commit, `BUSY`, identical retry. CLI later. |
+| B04 | Core verified: undo after restart, monotonic revisions, old base rejected. CLI later. |
+| B05 | Core verified: worktree and session isolation, original file preserved, exported source runs without the session DB. CLI disk/CI wording remains later. |
+| B06–B09 | Not started. Typed host input, context cursors, and later integration belong to milestones 6–7. |
 
 ## Last successful tests
 
 ```text
 python -m pytest tests -q
-187 passed
+213 passed
 ```
 
 ```text
 python -m unittest discover -s tests -p test_forward.py -v
 OK
+```
+
+```text
+python tests/stress_sessions.py --rounds 10
+B01: 10 rounds, each 1 commit and 7 STALE_BASE
+B02: 10 rounds, each 1 revision and 7 replays
 ```
 
 ```text
@@ -114,19 +129,20 @@ eve run examples/streak.eve
 ## Known limitations
 
 - Inference is monomorphic. `check` uses one signature per function for the whole program. `run` recomputes signatures for the reachable closure only.
-- Incremental inference reuse is not implemented yet. 5A reanalyzes after publication.
+- Incremental inference reuse is not implemented yet. Publication reanalyzes the confirmed graph.
 - A hole may leave types partial. Complete functions still require a unique inferred type or an annotation.
 - Nested method calls currently share the parser span of the whole chain. Ambiguous selectors still distinguish candidates by revision-bound node identity.
 - `extend` and `remove` remain parsed and rejected with `E14`.
 - `main(input:T)` remains milestone 6.
-- No JSON-RPC, sessions, SQLite, or CLI patch/export.
+- No JSON-RPC or public CLI patch/export/undo.
 - `break`, `continue`, `range`, and extra collection methods are not part of v0.1.
 - `take`, `append`, and `len` do not charge one step per copied or counted element. Aggregations `sum`, `any`, and `all` do.
 - Implicit element expressions such as `it` are not part of Revision 6.
 - Commit of a batch does not require the whole program to type-check. Independent local errors remain `check` diagnostics.
-- Publication validation is in-memory. SQLite receipts, `BUSY`, and multi-process compare-and-swap remain milestone 5B.
-- Successful source loads now validate each implicit transaction, so a long edit history costs more than a single final analysis. Recovery work is linear in the number of edits.
-- `extend` and `remove` remain outstanding specification work.
+- `_register_later_declarations` still scans later module items at every structural checkpoint. With a fixed two-function program and only replacements, measured suffix visits were 1,225 / 4,950 / 19,900 for 50 / 100 / 200 edits. Prefix replay is gone, but this remaining scan is quadratic. Total source-load cost is not unconditionally linear.
+- Session persistence stores one confirmed graph per revision and does not replay the historical edit stream on ordinary reopen, publish, replay, or undo.
+- Storage version 1 has no migration path. An incompatible version is rejected.
+- Public CLI acceptance for B01–B05 remains incomplete until milestone 5C/6 commands exist.
 
 ## Decisions
 
@@ -141,9 +157,10 @@ eve run examples/streak.eve
 - `docs/decisions/009-milestone-5a-transactions.md`
 - `docs/decisions/010-publication-invariants.md`
 - `docs/decisions/011-confirmed-state-and-shared-publication.md`
+- `docs/decisions/012-durable-sessions-and-sqlite-publication.md`
 
 Do not reopen 007 without a new failing reload, identifier, or budget case. Do not treat `docs/research/implicit-elements.md` as specification.
 
 ## Next action
 
-Start milestone 5B only when requested: SQLite persistence, sessions, undo, receipts, and recovery of a published revision without duplicating operations.
+Start milestone 5C only when requested: `extend`, `remove`, and the public `eve patch` / `eve export` / `eve undo` commands on top of the 5B session API.

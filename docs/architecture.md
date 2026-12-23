@@ -1,6 +1,6 @@
 # eve architecture (implemented)
 
-This document describes the implementation as it exists after milestone 5A. Persistence, sessions, and later CLI commands remain unimplemented.
+This document describes the implementation as it exists after milestone 5B. Public patch/export/undo CLI commands remain unimplemented. Portable `.eve` execution still does not open SQLite.
 
 ## Pipeline
 
@@ -71,7 +71,7 @@ A stale, foreign, failed, abandoned, or already committed candidate cannot publi
 
 If a submitted edit or transaction fails, the previous valid graph is kept for inspection, `failed_publication` is set, and `run` does not execute that older revision as a substitute. An independent invalid function in a program that loaded without a failed edit still uses reachable-only execution.
 
-These checks are in-memory publication invariants. SQLite receipts and multi-process compare-and-swap remain later work.
+These checks are the in-memory publication invariants. Durable sessions reuse the same candidate engine and add the SQLite protocol below.
 
 ## Symbol resolution
 
@@ -103,7 +103,27 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 
 `eve.core.consolidate` and `export_program` emit the current declarations in stable order, without edit history. Executable export rejects remaining holes, pending references, any diagnostic, and unpaired surrogates. Canonical expressions restore the precedence and associativity of specification §8.1, and strings are emitted as JSON so a consolidated file reloads to the same values. A second export after reload is byte-stable.
 
-`eve export` is not a CLI command yet.
+`eve export` is not a CLI command yet. Session export uses the same core function and writes only to a caller-chosen destination.
+
+## Durable sessions
+
+`eve.session.SessionStore` is the internal 5B API. It creates a session from source or from a file, reopens it after restart, reads the current or a historical revision, prepares a private candidate, publishes a patch, undoes the last confirmed revision, exports canonical source, and discards a session.
+
+SQLite schema version 1 stores:
+
+- `meta`: storage and language versions.
+- `sessions`: identity, lineage, head revision, head `state_id`, source origin, content hash, and discarded flag.
+- `discarded_sessions`: tombstones so a discarded identity cannot be recreated.
+- `revisions`: parent, `state_id`, JSON graph, parse diagnostics, and change summary.
+- `receipts`: `(session, op)` fingerprint and original result.
+
+The stored graph is the confirmed Core snapshot. It keeps surviving function, record, field, and hole identities. It is not reconstructed from canonical source, and it is not a pickle. Reopening restores that JSON and reanalyzes. It does not replay the edit history.
+
+In-memory `state_id` still identifies one confirmed semantic state. SQLite coordinates which confirmed state is the durable head, which receipts exist, and whether a process may publish. A prepared executable remains an isolated snapshot of one restored revision.
+
+Publication follows specification §14.2. Metadata is validated first. Receipt and head are read together. The read transaction closes before candidate preparation. `BEGIN IMMEDIATE` rechecks the receipt before treating a base as stale, then inserts the revision, updates the head only if it still matches the base, and stores the receipt in the same commit. `BUSY` is recoverable. `STALE_BASE`, `OP_MISMATCH`, `SOURCE_CHANGED`, and `SESSION_GONE` are not silent retries.
+
+Undo writes a new revision with the previous program content, preserved surviving identities, and a fresh `state_id`. File sessions compare the original content hash before publishing. Two sessions, including two worktrees with the same relative path, keep independent heads and private candidates.
 
 ## Diagnostics
 
@@ -120,6 +140,11 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 | E14 | Edit parsed but not implemented in this milestone |
 | E15 | Unknown or already resolved hole |
 | STALE_BASE | Candidate base revision is no longer current |
+| OP_MISMATCH | Operation identity reused with a different request |
+| SOURCE_CHANGED | File-backed session origin changed on disk |
+| SESSION_GONE | Session missing or discarded |
+| BUSY | SQLite contention after a bounded wait |
+| INVALID_REQUEST | Session mutation missing session, base, or op |
 | E16 | Edit target missing or invalid replacement, foreign candidate, or consumed candidate |
 | E17 | Ambiguous edit target |
 | E18 | Edit target not declared yet |
@@ -140,8 +165,10 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 `eve check FILE` analyzes the complete program without executing.  
 `eve build` exits 2 and reports that compilation is reserved.
 
-Sessions, JSON-RPC, context views, SQLite persistence, `eve export`, and `eve patch` are not implemented yet.
+The core session API and SQLite store exist. JSON-RPC, context views, `eve export`, `eve patch`, and `eve undo` are not CLI commands yet. `eve run` and `eve check` still read the file from disk and do not open a session database.
 
 ## Future backend boundary
 
-A later compiler can consume the same prepared snapshot. Function identity, resolved calls, inferred signatures, and revision numbers are already recorded. Persistence can publish the same in-memory candidate that 5A already validates. No compilation cache exists in this revision.
+A later compiler can consume the same prepared snapshot. Function identity, resolved calls, inferred signatures, and revision numbers are already recorded. Durable publication stores the same confirmed graph that 5A already validates. No compilation cache exists in this revision.
+
+Source loading still registers later declarations at every structural checkpoint. That suffix scan is quadratic in the number of edits and is recorded as technical debt. Session reopen and publication restore one stored revision instead of replaying that load.

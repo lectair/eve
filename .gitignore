@@ -19,6 +19,10 @@ htmlcov/
 .eve/
 *.db
 *.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 
 # Editor
 .idea/

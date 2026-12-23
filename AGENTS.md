@@ -20,7 +20,7 @@ If that file is missing or not Revision 6, stop and report the blocker. Do not i
 
 ## Current session boundary
 
-This repository currently implements **milestones 1–4, 4.5, and 5A**:
+This repository currently implements **milestones 1–4, 4.5, 5A, and 5B**:
 
 1. Lexer, grammar, parser, recoverable AST.
 2. Symbol resolution, `prepare`/`execute`, interpreter, `eve run` / `eve check`.
@@ -28,10 +28,11 @@ This repository currently implements **milestones 1–4, 4.5, and 5A**:
 4. Type inference, records, collections, conditionals, loops, Fibonacci, and executable ranking.
 4.5. `for`/`in`, `min`/`max`/`abs`, `sum`/`any`/`all`, and reachable-only execution validation.
 5A. In-memory `begin`/`commit`, `insert`, argument edits, semantic `rename`, revision-bound node selectors, core export, and publication invariants, including confirmed-state identity and shared transaction publication.
+5B. Durable local sessions, SQLite persistence, receipts, undo, recovery, and multi-process publication.
 
 Correctness fixes after 4.5, recorded in `docs/decisions/007-canonical-source-and-aggregate-budget.md`: canonical consolidation preserves precedence and JSON strings; inference does not reserve user identifiers; `sum`/`any`/`all` charge the step budget. Unpaired Unicode surrogates are rejected; see `docs/decisions/008-unpaired-surrogates.md`. Implicit element syntax is not part of the language; `docs/research/implicit-elements.md` is non-normative.
 
-Publication architecture for 5A is recorded in `docs/decisions/011-confirmed-state-and-shared-publication.md`. Do not start milestone 5B until that work is explicitly requested. Milestone 5B adds SQLite persistence, sessions, undo, and receipts. Milestone 5C adds remaining schema edits, public patch/export CLI, and session recovery. Milestone 5 is not complete.
+Publication architecture for 5A is recorded in `docs/decisions/011-confirmed-state-and-shared-publication.md`. Durable sessions and the §14.2 protocol are recorded in `docs/decisions/012-durable-sessions-and-sqlite-publication.md`. Do not start milestone 5C until that work is explicitly requested. Milestone 5C adds remaining schema edits and the public patch/export/undo CLI. Milestone 5 is not complete.
 
 ## Install and test
 
@@ -62,6 +63,8 @@ eve run examples/streak.eve
 - Structural edits copy the graph, apply resolved operations, and publish only after the candidate succeeds.
 - Recheck candidate lineage, base revision, and confirmed state identity at publication. Publish a copy. Reject stale, foreign, consumed, or semantically invalid candidates.
 - Isolated source edits and isolated API edits share the same implicit transaction boundary. A failed publication must not let `run` execute the previous revision as a substitute.
+- Portable `.eve` execution must not initialize SQLite. Session mutations require `session`, `base`, and `op`. Read the receipt and head from one snapshot, prepare the candidate outside the write lock, then publish with `BEGIN IMMEDIATE`. Replay a confirmed `op`; never rebase a stale intention.
+- Persist confirmed graphs as explicit JSON. Do not use pickle, `eval`, or `exec` for stored program data. Undo publishes a new revision and never reuses revision numbers or old selectors.
 
 ## Resume after context loss
 

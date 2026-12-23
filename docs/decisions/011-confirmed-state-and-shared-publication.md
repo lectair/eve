@@ -24,4 +24,4 @@ Recover a failed source load from the last valid structural checkpoint, then reg
 
 ## Consequences
 
-Decision 010 still describes stale, foreign, consumed, and semantically invalid candidates. SQLite receipts, sessions, undo, and multi-process compare-and-swap remain milestone 5B. Per-transaction validation makes a successful load linear in the number of edits rather than a single final analysis. That cost is required to keep isolated source edits equivalent to the API.
+Decision 010 still describes stale, foreign, consumed, and semantically invalid candidates. Decision 012 adds SQLite receipts, sessions, undo, and multi-process compare-and-swap. Per-transaction validation is required to keep isolated source edits equivalent to the API. A later measurement found that `_register_later_declarations` still scans later module items at every checkpoint, so total source-load cost is not unconditionally linear.
