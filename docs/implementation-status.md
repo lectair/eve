@@ -1,6 +1,6 @@
 # Implementation status
 
-Current milestone: **5A complete**, including publication-invariant corrections. Milestone 5 is not complete.
+Current milestone: **5A complete**, including publication-invariant corrections and confirmed-state publication. Milestone 5 is not complete.
 
 Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 
@@ -8,13 +8,13 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 
 - Milestones 1 and 2 remain in place: parser, resolver, `prepare`/`execute`, `eve run` / `eve check`.
 - Semantic graph with stable function, record, field, and hole identities.
-- Sequential loading: declarations first as they appear, then edits.
+- Sequential loading: declarations as they appear, then isolated edits and batches as implicit or explicit transactions.
 - Explicit holes and their resolution, including holes nested in `for`.
 - Unique `replace` of a return expression, call, collection method, positional argument, or named argument.
 - `insert` before or after a unique defining assignment, including nested scopes.
 - Semantic `rename` of record fields and their resolved references.
 - Atomic `begin`/`commit` batches and implicit transactions for isolated edits.
-- Revision-bound node selectors for ambiguous edit targets.
+- Revision-bound node selectors for ambiguous edit targets, also bound to the confirmed state identity.
 - Consolidation and core `export_program`: precedence, JSON strings, reload, and a second canonical pass.
 - Snapshot cloning so an older prepared revision stays isolated.
 - Static type inference, records, field access, lists, conditionals, `while`, `for`, locals, and named arguments.
@@ -29,7 +29,10 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 - User identifiers such as `__return__` are ordinary locals and parameters.
 - `sum`, `any`, and `all` charge one step per examined element and keep short-circuiting.
 - Unpaired Unicode surrogates in strings are rejected before execution or export.
-- Candidate publication rechecks lineage and base revision, copies the published graph, and rejects stale, foreign, consumed, or semantically invalid candidates.
+- Candidate publication rechecks lineage, base revision, and confirmed `state_id`, copies the published graph, and rejects stale, foreign, consumed, or semantically invalid candidates.
+- Isolated source edits and isolated API edits share implicit transaction boundaries. Explicit `begin`/`commit` can still repair a transient error.
+- A failed edit keeps the previous valid graph for inspection, marks `failed_publication`, and does not let `run` execute that older revision as a substitute.
+- Source recovery validates transaction checkpoints in order and does not reload every shorter prefix.
 - Executable export rejects semantically invalid programs.
 
 ## Partial
@@ -80,7 +83,7 @@ Implicit element syntax is **not** implemented. See the non-normative note `docs
 
 ```text
 python -m pytest tests -q
-172 passed
+187 passed
 ```
 
 ```text
@@ -122,6 +125,7 @@ eve run examples/streak.eve
 - Implicit element expressions such as `it` are not part of Revision 6.
 - Commit of a batch does not require the whole program to type-check. Independent local errors remain `check` diagnostics.
 - Publication validation is in-memory. SQLite receipts, `BUSY`, and multi-process compare-and-swap remain milestone 5B.
+- Successful source loads now validate each implicit transaction, so a long edit history costs more than a single final analysis. Recovery work is linear in the number of edits.
 - `extend` and `remove` remain outstanding specification work.
 
 ## Decisions
@@ -136,6 +140,7 @@ eve run examples/streak.eve
 - `docs/decisions/008-unpaired-surrogates.md`
 - `docs/decisions/009-milestone-5a-transactions.md`
 - `docs/decisions/010-publication-invariants.md`
+- `docs/decisions/011-confirmed-state-and-shared-publication.md`
 
 Do not reopen 007 without a new failing reload, identifier, or budget case. Do not treat `docs/research/implicit-elements.md` as specification.
 

@@ -51,7 +51,7 @@ def _stamp_function(graph: SemanticGraph, function: ast.FunctionDef) -> None:
 
 
 def _alloc_node(graph: SemanticGraph, kind: str, owner: str | None, node: ast.Node) -> str:
-    node_id = f"r{graph.revision}:n{graph.next_node}"
+    node_id = f"{graph.state_id}:r{graph.revision}:n{graph.next_node}"
     graph.next_node += 1
     graph.nodes[node_id] = GraphNode(node_id=node_id, kind=kind, owner=owner, span=node.span)
     return node_id

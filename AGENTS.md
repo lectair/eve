@@ -27,11 +27,11 @@ This repository currently implements **milestones 1–4, 4.5, and 5A**:
 3. Semantic graph, holes, `resolve`, `replace`, consolidation, and isolated snapshots.
 4. Type inference, records, collections, conditionals, loops, Fibonacci, and executable ranking.
 4.5. `for`/`in`, `min`/`max`/`abs`, `sum`/`any`/`all`, and reachable-only execution validation.
-5A. In-memory `begin`/`commit`, `insert`, argument edits, semantic `rename`, revision-bound node selectors, core export, and publication invariants.
+5A. In-memory `begin`/`commit`, `insert`, argument edits, semantic `rename`, revision-bound node selectors, core export, and publication invariants, including confirmed-state identity and shared transaction publication.
 
 Correctness fixes after 4.5, recorded in `docs/decisions/007-canonical-source-and-aggregate-budget.md`: canonical consolidation preserves precedence and JSON strings; inference does not reserve user identifiers; `sum`/`any`/`all` charge the step budget. Unpaired Unicode surrogates are rejected; see `docs/decisions/008-unpaired-surrogates.md`. Implicit element syntax is not part of the language; `docs/research/implicit-elements.md` is non-normative.
 
-Do not start milestone 5B until that work is explicitly requested. Milestone 5B adds SQLite persistence, sessions, undo, and receipts. Milestone 5C adds remaining schema edits, public patch/export CLI, and session recovery. Milestone 5 is not complete.
+Publication architecture for 5A is recorded in `docs/decisions/011-confirmed-state-and-shared-publication.md`. Do not start milestone 5B until that work is explicitly requested. Milestone 5B adds SQLite persistence, sessions, undo, and receipts. Milestone 5C adds remaining schema edits, public patch/export CLI, and session recovery. Milestone 5 is not complete.
 
 ## Install and test
 
@@ -60,7 +60,8 @@ eve run examples/streak.eve
 - Keep `docs/implementation-status.md` truthful.
 - Consolidation must emit reloadable source: restore §8.1 grouping and JSON string escapes. Do not store inference state in user-visible names.
 - Structural edits copy the graph, apply resolved operations, and publish only after the candidate succeeds.
-- Recheck candidate lineage and base revision at publication. Publish a copy. Reject stale, foreign, consumed, or semantically invalid candidates.
+- Recheck candidate lineage, base revision, and confirmed state identity at publication. Publish a copy. Reject stale, foreign, consumed, or semantically invalid candidates.
+- Isolated source edits and isolated API edits share the same implicit transaction boundary. A failed publication must not let `run` execute the previous revision as a substitute.
 
 ## Resume after context loss
 

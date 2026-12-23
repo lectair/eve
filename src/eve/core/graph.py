@@ -64,6 +64,8 @@ class SemanticGraph:
     next_id: int = 1
     next_node: int = 1
     lineage_id: str = field(default_factory=lambda: uuid4().hex)
+    state_id: str = field(default_factory=lambda: uuid4().hex)
+    parent_state_id: str | None = None
 
     def alloc(self, prefix: str) -> str:
         value = f"{prefix}:{self.next_id}"
@@ -85,6 +87,8 @@ class SemanticGraph:
             next_id=self.next_id,
             next_node=self.next_node,
             lineage_id=self.lineage_id,
+            state_id=self.state_id,
+            parent_state_id=self.parent_state_id,
         )
         cloned.symbols = {
             key: Symbol(

@@ -1,20 +1,32 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 from eve.ast import nodes as ast
 from eve.core.graph import SemanticGraph
 from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic
+from eve.operations.stamp import restamp_revision
 from eve.operations.walk import iter_function_exprs
 
 SEMANTIC_CODES = {"E02", "E03", "E05", "E06", "E12", "E23", "E24", "E25", "E27"}
 
 
-def stale_base_diagnostic(current: int | None, requested: int | None) -> Diagnostic:
+def stale_base_diagnostic(
+    current: int | None,
+    requested: int | None,
+    current_state: str | None = None,
+    requested_state: str | None = None,
+) -> Diagnostic:
+    data = {"revision": current, "requested": requested, "retryable": False}
+    if current_state is not None or requested_state is not None:
+        data["state_id"] = current_state
+        data["requested_state_id"] = requested_state
     return Diagnostic(
         code="STALE_BASE",
         message=f"stale base revision {requested}; current revision is {current}",
         target=None if requested is None else str(requested),
-        data={"revision": current, "requested": requested, "retryable": False},
+        data=data,
     )
 
 
@@ -124,3 +136,60 @@ def _type_uses_record(ty, records: set[str]) -> bool:
     if getattr(ty, "kind", None) == "List":
         return _type_uses_record(ty.elem, records)
     return False
+
+
+def adopt_graph(target: SemanticGraph, source: SemanticGraph) -> None:
+    target.symbols = source.symbols
+    target.functions = source.functions
+    target.records = source.records
+    target.record_ids = source.record_ids
+    target.field_ids = source.field_ids
+    target.holes = source.holes
+    target.nodes = source.nodes
+    target.edges = source.edges
+    target.reverse = source.reverse
+    target.next_id = source.next_id
+    target.next_node = source.next_node
+    target.lineage_id = source.lineage_id
+    target.state_id = source.state_id
+    target.parent_state_id = source.parent_state_id
+    target.revision = source.revision
+    target.parent = source.parent
+
+
+def publish_structural(graph: SemanticGraph) -> None:
+    graph.parent = graph.revision
+    graph.parent_state_id = graph.state_id
+    graph.revision += 1
+    graph.state_id = uuid4().hex
+    restamp_revision(graph)
+
+
+def confirm_graph(
+    graph: SemanticGraph,
+    module: ast.Module,
+    diagnostics: list[Diagnostic],
+    touched_functions: set[str],
+    touched_records: set[str],
+) -> tuple[ResolvedProgram, list[Diagnostic]]:
+    from eve.core.load import analyze_graph
+
+    resolved = analyze_graph(graph, module, diagnostics)
+    conflicts = publication_conflicts(resolved, touched_functions, touched_records)
+    return resolved, conflicts
+
+
+def reject_publication(
+    program: ResolvedProgram,
+    diagnostics: list[Diagnostic],
+) -> ResolvedProgram:
+    from eve.core.load import analyze_graph
+
+    failed = analyze_graph(
+        program.graph.copy(),
+        program.module,
+        list(program.resolve_diagnostics) + diagnostics,
+    )
+    failed.revision = program.revision
+    failed.failed_publication = True
+    return failed

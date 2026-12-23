@@ -35,13 +35,13 @@ If the full file does not parse, the parser splits top-level items and keeps lat
 `eve.core.load` walks parsed items in source order:
 
 1. Register each function or record and assign a stable identity.
-2. Apply edits against entities already declared.
-3. Resolve names on the resulting bodies.
-4. Infer types for that revision.
+2. Apply each isolated edit or batch as a structural transaction against entities already declared.
+3. After the file is read, validate those transactions in order, with later declarations available for forward references.
+4. Resolve names on the resulting bodies and infer types for that revision.
 
 Holes live in a separate namespace from values. A hole keeps its identity until it is resolved. Replacing a return expression does not change the owning function identity. Renaming a record field keeps the field identity.
 
-The graph stores symbols, function entities, record and field identities, holes, dependency edges, reverse lookups, and revision-bound node identifiers. Each successful isolated edit or successful batch increments the revision counter. A failed edit leaves the previous in-memory revision unchanged.
+The graph stores symbols, function entities, record and field identities, holes, dependency edges, reverse lookups, lineage identity, confirmed-state identity, and revision-bound node identifiers. Each successful isolated edit or successful batch increments the revision counter and allocates a new confirmed `state_id`. Copies of the same confirmed state keep that identity. A failed edit leaves the previous in-memory revision unchanged.
 
 `resolve` with a block splices those statements in place of the hole, including a hole nested in `if`, `while`, or `for`. `resolve name = expr` is rejected for a block hole.
 
@@ -57,15 +57,19 @@ Edits copy the graph, mutate resolved nodes, and publish only after the candidat
 - `rename R.old -> new` updates the field and every resolved reference bound to that field.
 - `begin` / `commit` applies the enclosed edits as one revision.
 
-Zero or several matches are rejected. Ambiguous diagnostics include candidate node identifiers for the current revision. Those identifiers are not written to consolidated source.
+Zero or several matches are rejected. Ambiguous diagnostics include candidate node identifiers for the current confirmed state. Those identifiers are not written to consolidated source.
 
 `extend` and `remove` remain unimplemented in 5A.
 
 ## Transactions
 
-An isolated edit is an implicit transaction. `begin_transaction` copies the committed graph into a private candidate bound to that program lineage and base revision. Operations apply in order. A structural failure discards the candidate. Commit rechecks lineage and base revision, validates the final semantic state of modified entities and dependents, then publishes a copy of the candidate graph as one new revision. Prepared snapshots keep the revision they cloned.
+An isolated edit is an implicit transaction, both in a source file and in the in-memory API. `begin_transaction` copies the committed graph into a private candidate bound to that program lineage, base revision, and confirmed `state_id`. Operations apply in order. A structural failure discards the candidate. Commit rechecks lineage, base revision, and exact base state, validates the final semantic state of modified entities and dependents, then publishes a copy of the candidate graph as one new revision with a new `state_id`. Prepared snapshots keep the revision they cloned.
 
-A stale, foreign, failed, abandoned, or already committed candidate cannot publish. Transient type errors inside a batch may be repaired by a later operation. Commit does not require unrelated functions to type-check. Confirmed revisions stay isolated from later candidate mutation.
+Source loading uses the same publication engine. Declarations are registered as they appear. Each isolated edit or batch is applied structurally, then validated after later declarations in the file are known so forward references remain legal. Recovery keeps the last valid checkpoint, registers later declarations, and does not replay every shorter prefix.
+
+A stale, foreign, failed, abandoned, or already committed candidate cannot publish. A candidate from one divergent branch cannot publish onto a sibling state that happens to share the same revision number. Transient type errors inside a batch may be repaired by a later operation. Commit does not require unrelated functions to type-check. Confirmed revisions stay isolated from later candidate mutation.
+
+If a submitted edit or transaction fails, the previous valid graph is kept for inspection, `failed_publication` is set, and `run` does not execute that older revision as a substitute. An independent invalid function in a program that loaded without a failed edit still uses reachable-only execution.
 
 These checks are in-memory publication invariants. SQLite receipts and multi-process compare-and-swap remain later work.
 
@@ -89,7 +93,7 @@ Rename uses the inferred receiver types of the current candidate so that only bo
 
 ## Execution snapshot
 
-`prepare(program, entry)` first rejects program-wide integrity diagnostics. It then checks resolve errors and type errors in the reachable closure, and clones those function bodies. A later edit cannot mutate that snapshot. A hole or local error blocks execution only when it is reachable from the entry. Unreachable holes and unreachable local errors still fail `check`.
+`prepare(program, entry)` first rejects a failed publication and program-wide integrity diagnostics. It then checks resolve errors and type errors in the reachable closure, and clones those function bodies. A later edit cannot mutate that snapshot. A hole or local error blocks execution only when it is reachable from the entry. Unreachable holes and unreachable local errors still fail `check`. A failed edit remains a publication failure even when its diagnostic belongs to an unreachable function.
 
 `execute(executable, input, limits)` creates a fresh execution state. Nested calls get independent frames. Arguments are evaluated left to right, once. Named arguments bind by field or parameter name. `for` evaluates its iterable once and walks the captured list.
 

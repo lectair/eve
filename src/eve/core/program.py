@@ -29,6 +29,7 @@ class ResolvedProgram:
     graph: SemanticGraph | None = None
     pending_references: tuple[str, ...] = ()
     signatures: dict = field(default_factory=dict)
+    failed_publication: bool = False
 
     @property
     def ok(self) -> bool:

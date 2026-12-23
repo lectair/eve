@@ -93,6 +93,7 @@ def infer_program(
             graph=program.graph,
             pending_references=program.pending_references,
             signatures=signatures,
+            failed_publication=program.failed_publication,
         )
         return program
     program.diagnostics = _dedupe(list(program.resolve_diagnostics or program.diagnostics) + state.diagnostics)

@@ -60,14 +60,18 @@ def apply_node_replace(
     value: ast.Expr,
     span=None,
 ) -> list[Diagnostic]:
-    if revision != graph.revision:
+    if revision != graph.revision or not node_id.startswith(f"{graph.state_id}:"):
         return [
             Diagnostic(
                 code="E16",
                 message=f"node selector {node_id} is not valid for revision {graph.revision}",
                 span=span,
                 target=node_id,
-                data={"revision": graph.revision, "requested": revision},
+                data={
+                    "revision": graph.revision,
+                    "requested": revision,
+                    "state_id": graph.state_id,
+                },
             )
         ]
     stamp_graph(graph)

@@ -62,6 +62,10 @@ class RuntimeFailure(Exception):
 
 
 def prepare(program: ResolvedProgram, entry: str = "main") -> PrepareResult:
+    if program.failed_publication:
+        diagnostics = list(program.diagnostics or program.resolve_diagnostics)
+        return PrepareResult(None, diagnostics)
+
     resolve_diagnostics = list(program.resolve_diagnostics or program.diagnostics)
     integrity = [diagnostic for diagnostic in resolve_diagnostics if diagnostic.owner is None]
     if integrity:

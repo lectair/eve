@@ -24,4 +24,4 @@ These are in-memory publication rules. SQLite receipts, `BUSY`, and multi-proces
 
 ## Consequences
 
-Sibling candidates from the same base can prepare in parallel, but only one can publish. Decision 009 still describes the edit operations. `extend` and `remove` remain unimplemented.
+Sibling candidates from the same base can prepare in parallel, but only one can publish. Decision 009 still describes the edit operations. Decision 011 adds confirmed-state identity, shared transaction boundaries, failed-publication rejection at `run`, and linear checkpoint recovery. `extend` and `remove` remain unimplemented.

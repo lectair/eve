@@ -8,13 +8,15 @@ from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic
 from eve.operations.apply import apply_edit, apply_node_replace
 from eve.operations.publish import (
+    confirm_graph,
     consumed_candidate_diagnostic,
     foreign_candidate_diagnostic,
-    publication_conflicts,
+    publish_structural,
+    reject_publication,
     stale_base_diagnostic,
     touched_from_edit,
 )
-from eve.operations.stamp import restamp_revision, stamp_graph
+from eve.operations.stamp import stamp_graph
 from eve.parser.parser import parse_source
 
 
@@ -28,12 +30,14 @@ class Candidate:
     status: str = "open"
     touched_functions: set[str] = field(default_factory=set)
     touched_records: set[str] = field(default_factory=set)
+    base_state_id: str = ""
 
 
 def begin_candidate(program: ResolvedProgram, base: int | None = None) -> Candidate:
     if program.graph is None:
         raise ValueError("program has no semantic graph")
     lineage = program.graph.lineage_id
+    state_id = program.graph.state_id
     if base is not None and base != program.revision:
         candidate = Candidate(
             lineage_id=lineage,
@@ -41,8 +45,11 @@ def begin_candidate(program: ResolvedProgram, base: int | None = None) -> Candid
             graph=program.graph.copy(),
             failed=True,
             status="failed",
+            base_state_id=state_id,
         )
-        candidate.diagnostics.append(stale_base_diagnostic(program.revision, base))
+        candidate.diagnostics.append(
+            stale_base_diagnostic(program.revision, base, state_id, state_id)
+        )
         return candidate
     graph = program.graph.copy()
     stamp_graph(graph)
@@ -50,6 +57,7 @@ def begin_candidate(program: ResolvedProgram, base: int | None = None) -> Candid
         lineage_id=lineage,
         base_revision=program.revision or graph.revision,
         graph=graph,
+        base_state_id=state_id,
     )
 
 
@@ -139,40 +147,53 @@ def apply_edit_sequence(graph: SemanticGraph, edits: list[ast.Edit]) -> list[Dia
 
 
 def commit_candidate(program: ResolvedProgram, candidate: Candidate) -> tuple[ResolvedProgram, list[Diagnostic]]:
-    from eve.core.load import analyze_graph
-
     if program.graph is None:
         raise ValueError("program has no semantic graph")
     if candidate.status == "committed":
         diagnostics = [consumed_candidate_diagnostic("committed")]
-        return _rejected(program, diagnostics), diagnostics
+        return reject_publication(program, diagnostics), diagnostics
     if candidate.status in {"failed", "stale", "abandoned"} or candidate.failed:
         diagnostics = list(candidate.diagnostics) or [consumed_candidate_diagnostic(candidate.status)]
-        return _rejected(program, diagnostics), diagnostics
+        return reject_publication(program, diagnostics), diagnostics
     if candidate.lineage_id != program.graph.lineage_id:
         diagnostics = [foreign_candidate_diagnostic(program.graph.lineage_id, candidate.lineage_id)]
         candidate.status = "stale"
         candidate.failed = True
         candidate.diagnostics.extend(diagnostics)
-        return _rejected(program, diagnostics), diagnostics
-    if candidate.base_revision != program.revision:
-        diagnostics = [stale_base_diagnostic(program.revision, candidate.base_revision)]
+        return reject_publication(program, diagnostics), diagnostics
+    if (
+        candidate.base_revision != program.revision
+        or candidate.base_state_id != program.graph.state_id
+    ):
+        diagnostics = [
+            stale_base_diagnostic(
+                program.revision,
+                candidate.base_revision,
+                program.graph.state_id,
+                candidate.base_state_id,
+            )
+        ]
         candidate.status = "stale"
         candidate.failed = True
         candidate.diagnostics.extend(diagnostics)
-        return _rejected(program, diagnostics), diagnostics
+        return reject_publication(program, diagnostics), diagnostics
 
     published = candidate.graph.copy()
-    published.parent = candidate.base_revision
-    published.revision = (program.revision or candidate.base_revision) + 1
-    restamp_revision(published)
-    resolved = analyze_graph(published, program.module, [])
-    conflicts = publication_conflicts(resolved, candidate.touched_functions, candidate.touched_records)
+    published.revision = candidate.base_revision
+    published.state_id = candidate.base_state_id
+    publish_structural(published)
+    resolved, conflicts = confirm_graph(
+        published,
+        program.module,
+        [],
+        candidate.touched_functions,
+        candidate.touched_records,
+    )
     if conflicts:
         candidate.status = "failed"
         candidate.failed = True
         candidate.diagnostics.extend(conflicts)
-        return _rejected(program, conflicts), conflicts
+        return reject_publication(program, conflicts), conflicts
     candidate.status = "committed"
     return resolved, []
 
@@ -184,8 +205,42 @@ def abandon_candidate(candidate: Candidate) -> None:
 
 
 def apply_isolated(program: ResolvedProgram, edits_text: str, filename: str = "<edit>") -> ResolvedProgram:
+    module = parse_source(edits_text, filename=filename, complete=True)
+    if module.diagnostics:
+        return reject_publication(program, list(module.diagnostics))
+    current = program
+    for item in module.items:
+        if isinstance(item, ast.Batch):
+            current = _commit_isolated_item(current, item)
+        elif isinstance(item, (ast.Replace, ast.Insert, ast.Resolve, ast.Extend, ast.Remove, ast.Rename)):
+            current = _commit_isolated_item(current, item)
+        elif isinstance(item, ast.ErrorRegion):
+            return reject_publication(
+                current,
+                [Diagnostic(code="E01", message=item.message, span=item.span)],
+            )
+        else:
+            return reject_publication(
+                current,
+                [
+                    Diagnostic(
+                        code="E01",
+                        message="transactions accept edit operations only",
+                        span=getattr(item, "span", None),
+                    )
+                ],
+            )
+        if current.failed_publication:
+            return current
+    return current
+
+
+def _commit_isolated_item(
+    program: ResolvedProgram,
+    item: ast.Edit | ast.Batch,
+) -> ResolvedProgram:
     candidate = begin_candidate(program)
-    apply_candidate_text(candidate, edits_text, filename=filename)
+    apply_candidate_edit(candidate, item)
     resolved, _diagnostics = commit_candidate(program, candidate)
     return resolved
 
@@ -204,25 +259,6 @@ def _fail(candidate: Candidate, diagnostics: list[Diagnostic]) -> None:
 
 
 def _publish_into(target: SemanticGraph, source: SemanticGraph) -> None:
-    target.revision = source.revision
-    target.parent = source.parent
-    target.symbols = source.symbols
-    target.functions = source.functions
-    target.records = source.records
-    target.record_ids = source.record_ids
-    target.field_ids = source.field_ids
-    target.holes = source.holes
-    target.nodes = source.nodes
-    target.edges = source.edges
-    target.reverse = source.reverse
-    target.next_id = source.next_id
-    target.next_node = source.next_node
-    target.lineage_id = source.lineage_id
+    from eve.operations.publish import adopt_graph
 
-
-def _rejected(program: ResolvedProgram, diagnostics: list[Diagnostic]) -> ResolvedProgram:
-    from eve.core.load import analyze_graph
-
-    failed = analyze_graph(program.graph.copy(), program.module, list(program.resolve_diagnostics) + diagnostics)
-    failed.revision = program.revision
-    return failed
+    adopt_graph(target, source)
