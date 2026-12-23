@@ -1,7 +1,21 @@
 from __future__ import annotations
 
+import json
+
 from eve.ast import nodes as ast
 from eve.core.program import ResolvedProgram
+
+# Precedence follows specification §8.1. Higher values bind tighter.
+_PREC_COMPARE = 1
+_PREC_SUM = 2
+_PREC_PRODUCT = 3
+_PREC_UNARY = 4
+_PREC_POSTFIX = 5
+_PREC_ATOM = 6
+
+_COMPARE_OPS = {"==", "!=", "<", "<=", ">", ">="}
+_SUM_OPS = {"+", "-"}
+_PRODUCT_OPS = {"*", "//", "%"}
 
 
 class ConsolidateError(Exception):
@@ -73,35 +87,59 @@ def _stmt(stmt: ast.Stmt, indent: int) -> str:
     raise ConsolidateError(f"cannot consolidate statement {stmt.kind}")
 
 
-def _expr(expr: ast.Expr) -> str:
+def _expr(expr: ast.Expr, minimum: int = 0) -> str:
+    text, precedence = _emit(expr)
+    if precedence < minimum:
+        return f"({text})"
+    return text
+
+
+def _emit(expr: ast.Expr) -> tuple[str, int]:
     if isinstance(expr, ast.IntLit):
-        return str(expr.value)
+        return str(expr.value), _PREC_ATOM
     if isinstance(expr, ast.BoolLit):
-        return "true" if expr.value else "false"
+        return ("true" if expr.value else "false"), _PREC_ATOM
     if isinstance(expr, ast.StrLit):
-        escaped = expr.value.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
+        # Parser decodes strings with json.loads. Keep UTF-8 and JSON escapes.
+        return json.dumps(expr.value, ensure_ascii=False), _PREC_ATOM
     if isinstance(expr, ast.Name):
-        return expr.name
+        return expr.name, _PREC_ATOM
     if isinstance(expr, ast.ImplicitField):
-        return f".{expr.name}"
+        return f".{expr.name}", _PREC_ATOM
     if isinstance(expr, ast.Unary):
-        return f"-{_expr(expr.operand)}"
+        return f"-{_expr(expr.operand, _PREC_UNARY)}", _PREC_UNARY
     if isinstance(expr, ast.Binary):
-        return f"{_expr(expr.left)} {expr.op} {_expr(expr.right)}"
+        precedence = _binary_precedence(expr.op)
+        # Comparisons do not chain. Arithmetic is left-associative.
+        left_min = precedence + 1 if expr.op in _COMPARE_OPS else precedence
+        left = _expr(expr.left, left_min)
+        right = _expr(expr.right, precedence + 1)
+        return f"{left} {expr.op} {right}", precedence
     if isinstance(expr, ast.Call):
         args = ", ".join(_arg(arg) for arg in expr.args)
-        return f"{expr.callee}({args})"
+        return f"{expr.callee}({args})", _PREC_ATOM
     if isinstance(expr, ast.MethodCall):
+        receiver = _expr(expr.receiver, _PREC_POSTFIX)
         if expr.args is None:
-            return f"{_expr(expr.receiver)}.{expr.name}"
+            return f"{receiver}.{expr.name}", _PREC_POSTFIX
         args = ", ".join(_arg(arg) for arg in expr.args)
-        return f"{_expr(expr.receiver)}.{expr.name}({args})"
+        return f"{receiver}.{expr.name}({args})", _PREC_POSTFIX
     if isinstance(expr, ast.Index):
-        return f"{_expr(expr.receiver)}[{_expr(expr.index)}]"
+        receiver = _expr(expr.receiver, _PREC_POSTFIX)
+        return f"{receiver}[{_expr(expr.index)}]", _PREC_POSTFIX
     if isinstance(expr, ast.ListLit):
-        return "[" + ", ".join(_expr(item) for item in expr.elements) + "]"
+        return "[" + ", ".join(_expr(item) for item in expr.elements) + "]", _PREC_ATOM
     raise ConsolidateError(f"cannot consolidate expression {expr.kind}")
+
+
+def _binary_precedence(op: str) -> int:
+    if op in _PRODUCT_OPS:
+        return _PREC_PRODUCT
+    if op in _SUM_OPS:
+        return _PREC_SUM
+    if op in _COMPARE_OPS:
+        return _PREC_COMPARE
+    raise ConsolidateError(f"cannot consolidate operator {op}")
 
 
 def _arg(arg: ast.Arg) -> str:

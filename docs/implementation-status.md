@@ -1,6 +1,6 @@
 # Implementation status
 
-Current milestone: **4.5 complete**. Stopped before milestone 5 as requested.
+Current milestone: **4.5 complete**, plus independently verified correctness fixes. Stopped before milestone 5.
 
 Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 
@@ -11,7 +11,7 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 - Sequential loading: declarations first as they appear, then `resolve` and `replace`.
 - Explicit holes and their resolution, including holes nested in `for`.
 - Unique `replace` of a return expression, call, or collection method, including targets inside loops.
-- Consolidation of the current declarations.
+- Consolidation of the current declarations, including precedence, JSON strings, reload, and a second canonical pass.
 - Snapshot cloning so an older prepared revision stays isolated.
 - Static type inference, records, field access, lists, conditionals, `while`, `for`, locals, and named arguments.
 - Collection operations: `len`, `append`, `filter`, `map`, `sort`, `take`, `sum`, `any`, `all`.
@@ -22,6 +22,8 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 - `examples/ranking.eve` filters, sorts, and takes ranked users.
 - `examples/streak.eve` computes the longest streak of values `>= 3`.
 - Canonical `tests/test_forward.py` covers A01–A03.
+- User identifiers such as `__return__` are ordinary locals and parameters.
+- `sum`, `any`, and `all` charge one step per examined element and keep short-circuiting.
 
 ## Partial
 
@@ -29,10 +31,13 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 - A19 cases for an untyped empty list, invalid index, division by zero, and an exhausted step budget are covered. Broader acceptance packaging remains later.
 - `replace` of call arguments is rejected until milestone 5.
 - `insert`, `rename`, `extend`, `remove`, `begin`/`commit` are parsed and rejected with `E14`.
+- Internal `consolidate` exists. `eve export` remains a later CLI command.
 
 ## Unimplemented
 
 Milestones 5–7: transactions, sessions, CLI context/graph/patch, JSON-RPC, primer, remaining acceptance cases, benchmarks.
+
+Implicit element syntax is **not** implemented. See the non-normative note `docs/research/implicit-elements.md`.
 
 ## Acceptance criteria
 
@@ -41,7 +46,7 @@ Milestones 5–7: transactions, sessions, CLI context/graph/patch, JSON-RPC, pri
 | A01 | Verified: 10 before replace, 24 after replace. |
 | A02 | Verified: renamed program with 7 and 3 yields 10 and 21. |
 | A03 | Verified: consolidated program prints 24 without a local database. |
-| A04 | Not started: export CLI and byte-identical reload belong to later milestones. Consolidation itself exists. |
+| A04 | Not started: export CLI and byte-identical reload belong to later milestones. Consolidation itself exists and is round-trip tested. |
 | A05 | Partial: executable ranking verified. Transactional rename and rollback remain milestone 5. |
 | A06 | Not started: rename conflict rollback is milestone 5. |
 | A07 | Not started: `insert` is milestone 5. |
@@ -66,7 +71,7 @@ Milestones 5–7: transactions, sessions, CLI context/graph/patch, JSON-RPC, pri
 
 ```text
 python -m pytest tests -q
-111 passed
+129 passed
 ```
 
 ```text
@@ -94,6 +99,8 @@ eve run examples/streak.eve
 3
 ```
 
+Independent reload check after the correctness fixes: billing replace consolidates to `[0, 1, 2]`, and the 50 directed grouping cases reload unchanged.
+
 ## Known limitations
 
 - Inference is monomorphic. `check` uses one signature per function for the whole program. `run` recomputes signatures for the reachable closure only.
@@ -103,6 +110,8 @@ eve run examples/streak.eve
 - No JSON-RPC, sessions, or context engine.
 - Argument-level and record edits belong to later milestones.
 - `break`, `continue`, `range`, and extra collection methods are not part of v0.1.
+- `take`, `append`, and `len` do not charge one step per copied or counted element. Aggregations `sum`, `any`, and `all` do.
+- Implicit element expressions such as `it` are not part of Revision 6.
 
 ## Decisions
 
@@ -112,6 +121,9 @@ eve run examples/streak.eve
 - `docs/decisions/004-graph-edits-and-snapshots.md`
 - `docs/decisions/005-type-inference.md`
 - `docs/decisions/006-milestone-4-5.md`
+- `docs/decisions/007-canonical-source-and-aggregate-budget.md`
+
+Do not reopen 007 without a new failing reload, identifier, or budget case. Do not treat `docs/research/implicit-elements.md` as specification.
 
 ## Next action
 

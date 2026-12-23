@@ -59,7 +59,7 @@ Resolve and type diagnostics that belong to one function carry that function as 
 
 `eve.types.infer` assigns each function one monomorphic signature. Unannotated parameters start as unification variables. Operators, calls, fields, returns, collection operations, `for` bindings, and builtins constrain those variables. Recursive groups share signatures created before body checking.
 
-A hole may leave constraints partial. A complete function whose uses do not determine a unique type reports `E24`. Empty lists need context unless an operation such as `sum` fixes the element type. `Bool` is not `Int`. There is no `Any` fallback.
+A hole may leave constraints partial. A complete function whose uses do not determine a unique type reports `E24`. Empty lists need context unless an operation such as `sum` fixes the element type. `Bool` is not `Int`. There is no `Any` fallback. The function result type is an inference argument, not a hidden local, so a user name such as `__return__` remains an ordinary identifier.
 
 `check` uses whole-program inference. `prepare` runs a fresh inference pass over the reachable closure only. An unrelated caller therefore cannot contaminate the signature used to execute `main`. `execute` does not infer types.
 
@@ -69,11 +69,11 @@ A hole may leave constraints partial. A complete function whose uses do not dete
 
 `execute(executable, input, limits)` creates a fresh execution state. Nested calls get independent frames. Arguments are evaluated left to right, once. Named arguments bind by field or parameter name. `for` evaluates its iterable once and walks the captured list.
 
-The interpreter does not reparse source, apply edits, or use Python `eval`/`exec`. Integer division uses floor semantics. `Bool` is not coerced to `Int`. Lists are homogeneous. `append` returns a new list. `sort` is stable. Negative indexes count from the end. Out-of-range access is `E26`. `min`, `max`, and `abs` accept only `Int`. `sum`, `any`, and `all` preserve the input list.
+The interpreter does not reparse source, apply edits, or use Python `eval`/`exec`. Integer division uses floor semantics. `Bool` is not coerced to `Int`. Lists are homogeneous. `append` returns a new list. `sort` is stable. Negative indexes count from the end. Out-of-range access is `E26`. `min`, `max`, and `abs` accept only `Int`. `sum`, `any`, and `all` preserve the input list. Each element examined by those three aggregates consumes one execution step. `any` and `all` still stop at the first decisive element.
 
 ## Consolidation
 
-`eve.core.consolidate` emits the current declarations in stable order, without edit history. Executable consolidation rejects remaining holes and pending references.
+`eve.core.consolidate` emits the current declarations in stable order, without edit history. Executable consolidation rejects remaining holes and pending references. Canonical expressions restore the precedence and associativity of specification §8.1, and strings are emitted as JSON so a consolidated file reloads to the same values. A second consolidation after reload is byte-stable.
 
 ## Diagnostics
 

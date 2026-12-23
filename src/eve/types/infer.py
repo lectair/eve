@@ -189,9 +189,10 @@ def _infer(program: ResolvedProgram, only: set[str] | None) -> tuple[InferState,
 def _infer_function(state: InferState, decl: ast.FunctionDef) -> None:
     signature = state.signatures[decl.name]
     env = {name: ty for name, ty in zip(signature.names, signature.params, strict=True)}
-    env["__return__"] = signature.result
     defined = set(signature.names)
-    returns, defined_after = _infer_block(state, decl.body.statements, env, defined, implicit=None)
+    returns, defined_after = _infer_block(
+        state, decl.body.statements, env, defined, signature.result, implicit=None
+    )
     if not returns and not _has_hole(decl.body.statements):
         state.diagnostics.append(
             Diagnostic(
@@ -209,6 +210,7 @@ def _infer_block(
     statements: list[ast.Stmt],
     env: dict[str, Ty],
     defined: set[str],
+    return_type: Ty,
     implicit: Ty | None,
 ) -> tuple[bool, set[str]]:
     current = set(defined)
@@ -228,20 +230,21 @@ def _infer_block(
             continue
         if isinstance(stmt, ast.Return):
             ty = _infer_expr(state, stmt.value, env, current, implicit)
-            # Return type is unified with the function signature by the caller through env? 
-            # We store it on a side channel via the function name in env? Use a reserved key.
-            if "__return__" in env:
-                state.unify(env["__return__"], ty, stmt.span, "return type mismatch")
+            state.unify(return_type, ty, stmt.span, "return type mismatch")
             returned = True
             continue
         if isinstance(stmt, ast.If):
             cond = _infer_expr(state, stmt.condition, env, current, implicit)
             state.unify(cond, BOOL, stmt.condition.span, "if condition must be Bool")
-            then_ret, then_def = _infer_block(state, stmt.then_block.statements, env, set(current), implicit)
+            then_ret, then_def = _infer_block(
+                state, stmt.then_block.statements, env, set(current), return_type, implicit
+            )
             if stmt.else_block is None:
                 else_ret, else_def = False, set(current)
             else:
-                else_ret, else_def = _infer_block(state, stmt.else_block.statements, env, set(current), implicit)
+                else_ret, else_def = _infer_block(
+                    state, stmt.else_block.statements, env, set(current), return_type, implicit
+                )
             if then_ret and else_ret:
                 returned = True
             elif then_ret:
@@ -255,7 +258,7 @@ def _infer_block(
         if isinstance(stmt, ast.While):
             cond = _infer_expr(state, stmt.condition, env, current, implicit)
             state.unify(cond, BOOL, stmt.condition.span, "while condition must be Bool")
-            _infer_block(state, stmt.body.statements, env, set(current), implicit)
+            _infer_block(state, stmt.body.statements, env, set(current), return_type, implicit)
             continue
         if isinstance(stmt, ast.For):
             iterable = state.chase(_infer_expr(state, stmt.iterable, env, current, implicit))
@@ -288,7 +291,7 @@ def _infer_block(
             env[stmt.name] = elem
             body_defined = set(current)
             body_defined.add(stmt.name)
-            _infer_block(state, stmt.body.statements, env, body_defined, implicit)
+            _infer_block(state, stmt.body.statements, env, body_defined, return_type, implicit)
             if previous is None:
                 env.pop(stmt.name, None)
             else:

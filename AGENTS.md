@@ -28,6 +28,8 @@ This repository currently implements **milestones 1–4 and 4.5**:
 4. Type inference, records, collections, conditionals, loops, Fibonacci, and executable ranking.
 4.5. `for`/`in`, `min`/`max`/`abs`, `sum`/`any`/`all`, and reachable-only execution validation.
 
+Correctness fixes after 4.5, recorded in `docs/decisions/007-canonical-source-and-aggregate-budget.md`: canonical consolidation preserves precedence and JSON strings; inference does not reserve user identifiers; `sum`/`any`/`all` charge the step budget. Implicit element syntax is not part of the language; `docs/research/implicit-elements.md` is non-normative.
+
 Do not start milestone 5 until that work is explicitly requested. Milestone 5 adds transactions, `insert`, argument edits, `rename`, and persistence.
 
 ## Install and test
@@ -55,6 +57,7 @@ eve run examples/streak.eve
 - Tests use temporary directories. Do not hardcode acceptance examples in production code.
 - Record significant interpretations in `docs/decisions/`.
 - Keep `docs/implementation-status.md` truthful.
+- Consolidation must emit reloadable source: restore §8.1 grouping and JSON string escapes. Do not store inference state in user-visible names.
 
 ## Resume after context loss
 

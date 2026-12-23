@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from eve.ast import nodes as ast
@@ -542,7 +542,7 @@ class _State:
                 raise RuntimeFailure(
                     Diagnostic(code="E05", message=f"{expr.name} expects 0 arguments", span=expr.span)
                 )
-            return _eval_aggregate(expr.name, receiver, expr.span)
+            return _eval_aggregate(expr.name, receiver, expr.span, self.step)
         raise RuntimeFailure(
             Diagnostic(code="E03", message=f"unknown method {expr.name}", span=expr.span, target=expr.name)
         )
@@ -575,22 +575,30 @@ def _eval_builtin(name: str, args: list[Value], span: Span) -> Value:
     return IntValue(ints[0] if ints[0] >= ints[1] else ints[1])
 
 
-def _eval_aggregate(name: str, receiver: ListValue, span: Span) -> Value:
+def _eval_aggregate(
+    name: str,
+    receiver: ListValue,
+    span: Span,
+    step: Callable[[Span | None], None],
+) -> Value:
     if name == "sum":
         total = 0
         for item in receiver.items:
+            step(span)
             if not isinstance(item, IntValue):
                 raise RuntimeFailure(Diagnostic(code="E12", message="sum requires Int elements", span=span))
             total += item.value
         return IntValue(total)
     if name == "any":
         for item in receiver.items:
+            step(span)
             if not isinstance(item, BoolValue):
                 raise RuntimeFailure(Diagnostic(code="E12", message="any requires Bool elements", span=span))
             if item.value:
                 return BoolValue(True)
         return BoolValue(False)
     for item in receiver.items:
+        step(span)
         if not isinstance(item, BoolValue):
             raise RuntimeFailure(Diagnostic(code="E12", message="all requires Bool elements", span=span))
         if not item.value:
