@@ -1,6 +1,6 @@
 # Implementation status
 
-Current milestone: **5A complete**. Milestone 5 is not complete.
+Current milestone: **5A complete**, including publication-invariant corrections. Milestone 5 is not complete.
 
 Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 
@@ -29,6 +29,8 @@ Specification: `docs/eve-spec-v0.1.md`, Revision 6, 23 December 2026.
 - User identifiers such as `__return__` are ordinary locals and parameters.
 - `sum`, `any`, and `all` charge one step per examined element and keep short-circuiting.
 - Unpaired Unicode surrogates in strings are rejected before execution or export.
+- Candidate publication rechecks lineage and base revision, copies the published graph, and rejects stale, foreign, consumed, or semantically invalid candidates.
+- Executable export rejects semantically invalid programs.
 
 ## Partial
 
@@ -78,7 +80,7 @@ Implicit element syntax is **not** implemented. See the non-normative note `docs
 
 ```text
 python -m pytest tests -q
-159 passed
+172 passed
 ```
 
 ```text
@@ -119,6 +121,8 @@ eve run examples/streak.eve
 - `take`, `append`, and `len` do not charge one step per copied or counted element. Aggregations `sum`, `any`, and `all` do.
 - Implicit element expressions such as `it` are not part of Revision 6.
 - Commit of a batch does not require the whole program to type-check. Independent local errors remain `check` diagnostics.
+- Publication validation is in-memory. SQLite receipts, `BUSY`, and multi-process compare-and-swap remain milestone 5B.
+- `extend` and `remove` remain outstanding specification work.
 
 ## Decisions
 
@@ -131,6 +135,7 @@ eve run examples/streak.eve
 - `docs/decisions/007-canonical-source-and-aggregate-budget.md`
 - `docs/decisions/008-unpaired-surrogates.md`
 - `docs/decisions/009-milestone-5a-transactions.md`
+- `docs/decisions/010-publication-invariants.md`
 
 Do not reopen 007 without a new failing reload, identifier, or budget case. Do not treat `docs/research/implicit-elements.md` as specification.
 

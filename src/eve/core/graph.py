@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 from eve.ast.nodes import FunctionDef, RecordDef
 from eve.diagnostics.diagnostic import Span
@@ -62,6 +63,7 @@ class SemanticGraph:
     reverse: dict[str, list[Edge]] = field(default_factory=dict)
     next_id: int = 1
     next_node: int = 1
+    lineage_id: str = field(default_factory=lambda: uuid4().hex)
 
     def alloc(self, prefix: str) -> str:
         value = f"{prefix}:{self.next_id}"
@@ -82,6 +84,7 @@ class SemanticGraph:
             parent=self.parent,
             next_id=self.next_id,
             next_node=self.next_node,
+            lineage_id=self.lineage_id,
         )
         cloned.symbols = {
             key: Symbol(
@@ -110,8 +113,11 @@ class SemanticGraph:
             key: GraphNode(node_id=node.node_id, kind=node.kind, owner=node.owner, span=node.span)
             for key, node in self.nodes.items()
         }
-        cloned.edges = list(self.edges)
-        cloned.reverse = {key: list(value) for key, value in self.reverse.items()}
+        cloned.edges = [Edge(source=edge.source, target=edge.target, kind=edge.kind) for edge in self.edges]
+        cloned.reverse = {
+            key: [Edge(source=edge.source, target=edge.target, kind=edge.kind) for edge in value]
+            for key, value in self.reverse.items()
+        }
         for name, entity in self.functions.items():
             cloned.functions[name] = FunctionEntity(
                 symbol_id=entity.symbol_id,

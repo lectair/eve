@@ -63,9 +63,11 @@ Zero or several matches are rejected. Ambiguous diagnostics include candidate no
 
 ## Transactions
 
-An isolated edit is an implicit transaction. `begin_transaction` copies the committed graph into a private candidate. Operations apply in order. A structural failure discards the candidate. Commit publishes one new revision and restamps node identifiers. Prepared snapshots keep the revision they cloned.
+An isolated edit is an implicit transaction. `begin_transaction` copies the committed graph into a private candidate bound to that program lineage and base revision. Operations apply in order. A structural failure discards the candidate. Commit rechecks lineage and base revision, validates the final semantic state of modified entities and dependents, then publishes a copy of the candidate graph as one new revision. Prepared snapshots keep the revision they cloned.
 
-Transient type errors inside a batch may be repaired by a later operation. Commit does not require unrelated functions to type-check.
+A stale, foreign, failed, abandoned, or already committed candidate cannot publish. Transient type errors inside a batch may be repaired by a later operation. Commit does not require unrelated functions to type-check. Confirmed revisions stay isolated from later candidate mutation.
+
+These checks are in-memory publication invariants. SQLite receipts and multi-process compare-and-swap remain later work.
 
 ## Symbol resolution
 
@@ -95,7 +97,7 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 
 ## Consolidation and export
 
-`eve.core.consolidate` and `export_program` emit the current declarations in stable order, without edit history. Executable export rejects remaining holes, pending references, structural diagnostics, and unpaired surrogates. Canonical expressions restore the precedence and associativity of specification §8.1, and strings are emitted as JSON so a consolidated file reloads to the same values. A second export after reload is byte-stable.
+`eve.core.consolidate` and `export_program` emit the current declarations in stable order, without edit history. Executable export rejects remaining holes, pending references, any diagnostic, and unpaired surrogates. Canonical expressions restore the precedence and associativity of specification §8.1, and strings are emitted as JSON so a consolidated file reloads to the same values. A second export after reload is byte-stable.
 
 `eve export` is not a CLI command yet.
 
@@ -113,7 +115,8 @@ The interpreter does not reparse source, apply edits, or use Python `eval`/`exec
 | E12 | Type error |
 | E14 | Edit parsed but not implemented in this milestone |
 | E15 | Unknown or already resolved hole |
-| E16 | Edit target missing or invalid replacement |
+| STALE_BASE | Candidate base revision is no longer current |
+| E16 | Edit target missing or invalid replacement, foreign candidate, or consumed candidate |
 | E17 | Ambiguous edit target |
 | E18 | Edit target not declared yet |
 | E19 | Block hole resolved with an expression |

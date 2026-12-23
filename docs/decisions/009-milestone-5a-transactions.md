@@ -18,7 +18,7 @@ Inside a batch, operations run in order. Transient type errors may exist between
 
 Ambiguous selectors return candidate node identifiers bound to the current revision. Those identifiers are an internal edit API. Consolidated `.eve` text never stores them.
 
-`export_program` emits canonical declarations and rejects holes, pending references, and structural diagnostics. SQLite, undo, receipts, `extend`, and `remove` are not part of 5A.
+`export_program` emits canonical declarations and rejects holes, pending references, and remaining diagnostics. SQLite, undo, receipts, `extend`, and `remove` are not part of 5A. Publication lineage, stale-base checks, graph isolation, and final semantic validation are recorded in decision 010.
 
 ## Alternatives considered
 

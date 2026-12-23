@@ -28,6 +28,8 @@ class ConsolidateError(Exception):
 def consolidate(program: ResolvedProgram) -> str:
     if program.pending_references:
         raise ConsolidateError("cannot consolidate pending references")
+    if program.diagnostics:
+        raise ConsolidateError("cannot consolidate a semantically invalid program")
     integrity = [diagnostic for diagnostic in program.diagnostics if diagnostic.owner is None]
     if integrity:
         raise ConsolidateError("cannot consolidate a program with structural diagnostics")
