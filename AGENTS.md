@@ -20,12 +20,13 @@ If that file is missing or not Revision 5, stop and report the blocker. Do not i
 
 ## Current session boundary
 
-This repository currently implements **milestones 1 and 2 only**:
+This repository currently implements **milestones 1–3**:
 
 1. Lexer, grammar, parser, recoverable AST.
 2. Symbol resolution, `prepare`/`execute`, interpreter, `eve run` / `eve check`.
+3. Semantic graph, holes, `resolve`, `replace`, consolidation, and isolated snapshots.
 
-Do not start milestone 3 until that work is explicitly requested. Milestone 3 is the semantic graph and retroactive editing (`?hole`, `resolve`, `replace`).
+Do not start milestone 4 until that work is explicitly requested. Milestone 4 adds types, records, collections, and control flow.
 
 ## Install and test
 
@@ -34,6 +35,7 @@ python -m pip install -e ".[dev]"
 python -m pytest
 eve check examples/calculate.eve
 eve run examples/calculate.eve
+eve run examples/forward.eve
 ```
 
 `eve run` prints only the JSON value of `main` on stdout. Diagnostics go to stderr.

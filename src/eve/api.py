@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from eve.core.resolve import resolve_module
+from eve.core.load import load_source
+from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic
-from eve.parser.parser import parse_source
 from eve.runtime.engine import Limits, check_program, execute, prepare
 
 
@@ -27,10 +27,9 @@ class RunResult:
 
 
 def check_source(source: str, filename: str = "<memory>") -> CheckResult:
-    module = parse_source(source, filename=filename, complete=True)
-    program = resolve_module(module)
+    program = load_source(source, filename=filename)
     diagnostics = check_program(program)
-    return CheckResult(ok=not diagnostics, diagnostics=diagnostics)
+    return CheckResult(ok=not diagnostics, diagnostics=diagnostics, revision=program.revision)
 
 
 def run_source(
@@ -39,16 +38,16 @@ def run_source(
     entry: str = "main",
     limits: Limits | None = None,
 ) -> RunResult:
-    module = parse_source(source, filename=filename, complete=True)
-    program = resolve_module(module)
+    program = load_source(source, filename=filename)
     prepared = prepare(program, entry=entry)
     if not prepared.ok or prepared.executable is None:
-        return RunResult(ok=False, diagnostics=prepared.diagnostics)
+        return RunResult(ok=False, diagnostics=prepared.diagnostics, revision=program.revision)
     executed = execute(prepared.executable, limits=limits)
     return RunResult(
         ok=executed.ok,
         value=executed.value,
         diagnostics=executed.diagnostics,
+        revision=program.revision,
         state_id=executed.state_id,
     )
 
@@ -63,3 +62,9 @@ def run_file(path: str | Path, limits: Limits | None = None) -> RunResult:
     file_path = Path(path)
     source = file_path.read_text(encoding="utf-8")
     return run_source(source, filename=str(file_path), limits=limits)
+
+
+def load_file(path: str | Path) -> ResolvedProgram:
+    file_path = Path(path)
+    source = file_path.read_text(encoding="utf-8")
+    return load_source(source, filename=str(file_path))

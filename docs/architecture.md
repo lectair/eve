@@ -1,6 +1,6 @@
 # eve architecture (implemented)
 
-This document describes the implementation as it exists after milestones 1 and 2. Later sections of the specification remain unimplemented.
+This document describes the implementation as it exists after milestone 3. Later sections of the specification remain unimplemented.
 
 ## Pipeline
 
@@ -9,13 +9,15 @@ This document describes the implementation as it exists after milestones 1 and 2
   -> lexer (UTF-8, indentation, spans)
   -> Lark parser
   -> recoverable AST
+  -> load declarations and apply edits in order
+  -> semantic graph
   -> symbol resolution
   -> prepare(snapshot, entry)
   -> interpreter
   -> JSON value or diagnostic
 ```
 
-The interpreter walks resolved AST nodes through a read-only execution view. There is no separate bytecode or native backend.
+The interpreter walks a cloned, validated snapshot. It does not reparse source or apply edits.
 
 ## Lexing and parsing
 
@@ -27,27 +29,39 @@ A UTF-8 BOM is skipped. After `.`, reserved words are accepted as selector names
 
 If the full file does not parse, the parser splits top-level items and keeps later valid declarations. Malformed regions become `ErrorRegion` nodes. `parse_source(..., complete=False)` marks end-of-input failures as incomplete rather than confirmed syntax errors.
 
-## AST
+## Semantic graph
 
-`eve.ast.nodes` defines declarations, statements, expressions, edit operations, and error regions. Edit nodes are parsed so milestone 3 can apply them. They are not executed.
+`eve.core.load` walks parsed items in source order:
+
+1. Register each function or record and assign a stable identity.
+2. Apply `resolve` and `replace` against entities already declared.
+3. Resolve names on the resulting bodies.
+
+Holes live in a separate namespace from values. A hole keeps its identity until it is resolved. Replacing a return expression does not change the owning function identity.
+
+The graph stores symbols, function entities, holes, dependency edges, and reverse lookups. Each successful edit increments the revision counter. A failed edit leaves the previous in-memory revision unchanged.
+
+`resolve` with a block splices those statements in place of the hole. `resolve name = expr` completes a statement hole with `return expr`.
+
+`replace f.return` rewrites the unique return expression. `replace f.name` rewrites a unique call. Zero or several matches are rejected. Argument selectors remain unimplemented.
 
 ## Symbol resolution
 
-`eve.core.resolve` registers functions and records, then resolves names in each body. Forward references are allowed. Parameters and earlier local assignments are in scope. A function name cannot be used as a value. Call arity is checked for positional arguments.
-
-Holes are recorded on the function. They are not yet stored in a persistent semantic graph.
+After edits are applied, names are resolved against parameters, earlier locals, and declared functions. Forward references are allowed. A call to a function that is still missing is recorded as a pending reference and diagnosed as `E03` for a complete file load.
 
 ## Execution snapshot
 
-`prepare(program, entry)` selects the entry function and its reachable callees. Parse and resolution errors block preparation. A hole blocks execution only when it is reachable from the entry. Unreachable holes still fail `check`.
+`prepare(program, entry)` clones the reachable function bodies of one revision. A later edit cannot mutate that snapshot. A hole blocks execution only when it is reachable from the entry. Unreachable holes still fail `check`.
 
-`execute(executable, input, limits)` creates a fresh execution state: locals, call depth, and step budget. Recursive or nested calls get independent frames. Arguments are evaluated left to right, once. A later edit cannot change an already prepared executable; milestone 3 will rely on this isolation.
+`execute(executable, input, limits)` creates a fresh execution state. Nested calls get independent frames. Arguments are evaluated left to right, once.
 
 The interpreter does not reparse source, apply edits, or use Python `eval`/`exec`. Integer division uses floor semantics. `Bool` is not coerced to `Int`.
 
-## Diagnostics
+## Consolidation
 
-Diagnostics carry a stable code, message, span, and optional target/expected/received fields. Current codes used by milestones 1–2:
+`eve.core.consolidate` emits the current declarations in stable order, without edit history. Executable consolidation rejects remaining holes and pending references.
+
+## Diagnostics
 
 | Code | Meaning |
 |---|---|
@@ -59,7 +73,11 @@ Diagnostics carry a stable code, message, span, and optional target/expected/rec
 | E10 | Missing `main` for `run` |
 | E11 | Unresolved hole |
 | E12 | Type error at runtime |
-| E14 | Structural edit parsed but not applied yet |
+| E14 | Edit parsed but not implemented in this milestone |
+| E15 | Unknown or already resolved hole |
+| E16 | Edit target missing or invalid replacement |
+| E17 | Ambiguous edit target |
+| E18 | Edit target not declared yet |
 | E20 | Division by zero |
 | E21 | Step limit |
 | E22 | Depth limit |
@@ -68,12 +86,12 @@ Diagnostics carry a stable code, message, span, and optional target/expected/rec
 
 ## CLI
 
-`eve run FILE` reads the file from disk, prepares `main`, executes it, and prints the JSON result.  
-`eve check FILE` parses and resolves without executing.  
+`eve run FILE` reads the file from disk, applies its edits, prepares `main`, and prints the JSON result.  
+`eve check FILE` analyzes without executing.  
 `eve build` exits 2 and reports that compilation is reserved.
 
 Sessions, JSON-RPC, context views, and SQLite persistence are not implemented yet.
 
 ## Future backend boundary
 
-A later compiler can consume the same prepared, validated snapshot. Stable function names, resolved calls, spans, and inferred information from later milestones should be preserved. No compilation cache exists in this revision.
+A later compiler can consume the same prepared snapshot. Function identity, resolved calls, and revision numbers are already recorded. No compilation cache exists in this revision.

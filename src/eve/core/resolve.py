@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from eve.ast import nodes as ast
+from eve.core.graph import SemanticGraph
 from eve.core.program import ResolvedFunction, ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic
 from eve.parser.parser import parse_source
@@ -9,7 +10,48 @@ IMPLEMENTED_OPS = {"+", "-", "*", "//", "%", "==", "!=", "<", "<=", ">", ">="}
 
 
 def resolve_source(source: str, filename: str = "<memory>") -> ResolvedProgram:
-    return resolve_module(parse_source(source, filename=filename, complete=True))
+    from eve.core.load import load_source
+
+    return load_source(source, filename=filename)
+
+
+def resolve_graph(
+    graph: SemanticGraph,
+    module: ast.Module,
+    diagnostics: list[Diagnostic],
+) -> ResolvedProgram:
+    current = ast.Module(
+        filename=module.filename,
+        source=module.source,
+        items=[entity.decl for entity in graph.functions.values()]
+        + list(graph.records.values()),
+        diagnostics=[],
+    )
+    program = resolve_module(current)
+    program.diagnostics = _dedupe(list(diagnostics) + program.diagnostics)
+    program.graph = graph
+    program.revision = graph.revision
+    program.records = graph.records
+    pending: list[str] = []
+    for name, resolved in program.functions.items():
+        entity = graph.functions.get(name)
+        if entity is not None:
+            resolved.symbol_id = entity.symbol_id
+        for callee in resolved.calls:
+            if callee not in program.functions and callee not in pending:
+                pending.append(callee)
+        for diagnostic in program.diagnostics:
+            if diagnostic.code == "E03" and diagnostic.target and diagnostic.target not in pending:
+                if diagnostic.target not in program.functions:
+                    pending.append(diagnostic.target)
+        graph.edges = [edge for edge in graph.edges if edge.kind != "calls" or edge.source != resolved.symbol_id]
+        if entity is not None:
+            for callee in resolved.calls:
+                target = graph.functions.get(callee)
+                if target is not None:
+                    graph.add_edge(entity.symbol_id, target.symbol_id, "calls")
+    program.pending_references = tuple(pending)
+    return program
 
 
 def resolve_module(module: ast.Module) -> ResolvedProgram:
@@ -53,7 +95,7 @@ def resolve_module(module: ast.Module) -> ResolvedProgram:
             diagnostics.append(
                 Diagnostic(
                     code="E14",
-                    message="structural edits are parsed but not applied until milestone 3",
+                    message="structural edits must be applied by the loader before resolution",
                     span=item.span,
                     target=getattr(item, "name", None) or getattr(getattr(item, "target", None), "function", None),
                 )
@@ -229,6 +271,7 @@ def _resolve_expr(
                         target=expr.callee,
                     )
                 )
+                calls.append(expr.callee)
             else:
                 expr.resolved = expr.callee
                 calls.append(expr.callee)

@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from eve.ast import nodes as ast
+from eve.ast.clone import clone_function
 from eve.core.program import ResolvedProgram
 from eve.diagnostics.diagnostic import Diagnostic, Span
 from eve.runtime.values import BoolValue, IntValue, StrValue, Value, to_json, type_name
@@ -22,6 +23,7 @@ class Executable:
     entry: str
     functions: dict[str, ast.FunctionDef]
     snapshot_id: str = field(default_factory=lambda: uuid4().hex)
+    revision: int | None = None
 
 
 @dataclass
@@ -49,8 +51,8 @@ class RuntimeFailure(Exception):
 
 
 def prepare(program: ResolvedProgram, entry: str = "main") -> PrepareResult:
-    # Parse/resolve errors always block preparation of a broken module.
-    if any(d.code in {"E01", "E02", "E03", "E05", "E06", "E14"} for d in program.diagnostics):
+    # Parse, resolve, and edit errors always block preparation of a broken module.
+    if program.diagnostics:
         return PrepareResult(None, program.diagnostics)
 
     if entry not in program.functions:
@@ -89,12 +91,17 @@ def prepare(program: ResolvedProgram, entry: str = "main") -> PrepareResult:
                     target=name,
                 )
             )
-        functions[name] = resolved.decl
+        functions[name] = clone_function(resolved.decl)
 
     if prep_diagnostics:
         return PrepareResult(None, prep_diagnostics)
     return PrepareResult(
-        Executable(program=program, entry=entry, functions=functions),
+        Executable(
+            program=program,
+            entry=entry,
+            functions=functions,
+            revision=program.revision,
+        ),
         [],
     )
 
